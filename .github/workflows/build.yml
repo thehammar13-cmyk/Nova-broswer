@@ -1,0 +1,3019 @@
+name: Build NovaBrowser APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
+      - name: Generate NovaBrowser Project Files
+        run: |
+          mkdir -p app/src/main/java/com/novabrowser/app
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+
+          keytool -genkeypair -v \
+            -keystore app/release.keystore \
+            -storetype PKCS12 \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -alias novabrowser \
+            -storepass novabrowser123 \
+            -keypass novabrowser123 \
+            -dname "CN=NovaBrowser, OU=Mobile, O=NovaBrowser, L=Aden, S=Yemen, C=YE"
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "NovaBrowser"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.novabrowser.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.novabrowser.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              signingConfigs {
+                  create("release") {
+                      storeFile = file("release.keystore")
+                      storePassword = "novabrowser123"
+                      keyAlias = "novabrowser"
+                      keyPassword = "novabrowser123"
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("com.google.android.material:material:1.11.0")
+              implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+              implementation("androidx.webkit:webkit:1.10.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
+              <queries>
+                  <package android:name="ch.protonvpn.android" />
+                  <package android:name="com.cloudflare.onedotonedotonedotone" />
+              </queries>
+
+              <application
+                  android:allowBackup="true"
+                  android:hardwareAccelerated="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.NovaBrowser"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="http" />
+                          <data android:scheme="https" />
+                      </intent-filter>
+                  </activity>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">NovaBrowser</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/colors.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="bg_primary">#0B0F17</color>
+              <color name="bg_surface">#131926</color>
+              <color name="accent_blue">#2563EB</color>
+              <color name="accent_purple">#7C3AED</color>
+              <color name="accent_teal">#14B8A6</color>
+              <color name="accent_amber">#F59E0B</color>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.NovaBrowser" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+                  <item name="android:statusBarColor">#0B0F17</item>
+                  <item name="android:navigationBarColor">#111622</item>
+                  <item name="android:windowBackground">#0B0F17</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#111827" android:pathData="M0,0h108v108h-108z" />
+              <path android:fillColor="#1E293B" android:pathData="M54,14A40,40 0 1,1 53.99,14Z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_launcher_foreground.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:fillColor="#EA4335" android:pathData="M54,22C66.5,22 77.3,29.2 82.6,39.7L54,39.7C46.1,39.7 39.7,46.1 39.7,54L26.2,30.6C32.1,25.2 42.5,22 54,22Z" />
+              <path android:fillColor="#34A853" android:pathData="M26.2,30.6L39.7,54C39.7,61.9 46.1,68.3 54,68.3L40.5,83.1C29.4,78.1 22,66.9 22,54C22,45.1 23.5,37.1 26.2,30.6Z" />
+              <path android:fillColor="#FBBC05" android:pathData="M82.6,39.7C84.8,44 86,48.8 86,54C86,71.7 71.7,86 54,86C49.2,86 44.6,84.9 40.5,83.1L54,68.3C61.9,68.3 68.3,61.9 68.3,54C68.3,48.3 65,43.4 60.2,41L82.6,39.7Z" />
+              <path android:fillColor="#1E1B4B" android:pathData="M54,36L68,42V54C68,63.5 62,71.5 54,75C46,71.5 40,63.5 40,54V42L54,36Z" />
+              <path android:fillColor="#7C3AED" android:pathData="M54,39L65,43.8V53.5C65,61.2 60.2,67.8 54,70.8C47.8,67.8 43,61.2 43,53.5V43.8L54,39Z" />
+              <path android:fillColor="#2DD4BF" android:pathData="M48,47L61,52L51,63L48,47Z" />
+              <path android:fillColor="#F59E0B" android:pathData="M71,61A9,9 0 1,1 70.99,61Z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M69.5,64H72.5V70H75L71,74.5L67,70H69.5V64Z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/novabrowser/app/UnblockVpnEngine.kt
+          package com.novabrowser.app
+
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Settings
+          import androidx.webkit.ProxyConfig
+          import androidx.webkit.ProxyController
+          import androidx.webkit.WebViewFeature
+          import org.json.JSONObject
+          import java.io.BufferedInputStream
+          import java.io.InputStream
+          import java.io.OutputStream
+          import java.net.HttpURLConnection
+          import java.net.Inet4Address
+          import java.net.InetAddress
+          import java.net.InetSocketAddress
+          import java.net.ServerSocket
+          import java.net.Socket
+          import java.net.URL
+          import java.net.URLEncoder
+          import java.util.concurrent.ConcurrentHashMap
+          import java.util.concurrent.Executors
+          import java.util.concurrent.atomic.AtomicBoolean
+
+          object UnblockVpnEngine {
+              @Volatile var isLocalUnblockEnabled: Boolean = false
+                  private set
+              @Volatile var localPort: Int = 0
+                  private set
+
+              private const val PREFS = "novabrowser_prefs"
+              private const val KEY_UNBLOCK = "unblock_enabled"
+              private const val KEY_PROXY = "custom_upstream_proxy"
+              private const val KEY_FRAG = "sni_frag_size"
+
+              private val running = AtomicBoolean(false)
+              private var serverSocket: ServerSocket? = null
+              private val acceptPool = Executors.newSingleThreadExecutor()
+              private val workerPool = Executors.newCachedThreadPool()
+              private val mainHandler = Handler(Looper.getMainLooper())
+
+              private data class DnsRecord(val ip: String, val expiresAt: Long)
+              private val dnsCache = ConcurrentHashMap<String, DnsRecord>()
+
+              fun getUpstreamProxy(ctx: Context): String =
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PROXY, "").orEmpty().trim()
+
+              fun setUpstreamProxy(ctx: Context, v: String) {
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PROXY, v.trim()).apply()
+              }
+
+              fun getFragSize(ctx: Context): Int =
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_FRAG, 2).coerceIn(1, 16)
+
+              fun setFragSize(ctx: Context, s: Int) {
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FRAG, s.coerceIn(1, 16)).apply()
+              }
+
+              fun wasEnabled(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_UNBLOCK, false)
+
+              fun setEnabled(ctx: Context, enable: Boolean, onState: ((Boolean) -> Unit)? = null) {
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_UNBLOCK, enable).apply()
+                  if (enable) start(ctx, onState) else stop(onState)
+              }
+
+              fun start(ctx: Context, onState: ((Boolean) -> Unit)? = null) {
+                  val upstream = getUpstreamProxy(ctx)
+                  if (upstream.isNotBlank() && upstream.contains(":")) {
+                      stopServerOnly()
+                      val rule = if (upstream.contains("://")) upstream else "http://$upstream"
+                      applyProxyRule(rule, onState)
+                      return
+                  }
+                  val frag = getFragSize(ctx)
+                  if (running.get() && localPort > 0) {
+                      applyProxyRule("http://127.0.0.1:$localPort", onState)
+                      return
+                  }
+                  acceptPool.execute {
+                      try {
+                          stopServerOnly()
+                          val ss = ServerSocket().apply {
+                              reuseAddress = true
+                              bind(InetSocketAddress("127.0.0.1", 0))
+                          }
+                          serverSocket = ss
+                          localPort = ss.localPort
+                          running.set(true)
+                          mainHandler.post { applyProxyRule("http://127.0.0.1:$localPort", onState) }
+                          while (running.get() && !ss.isClosed) {
+                              val client = try { ss.accept() } catch (_: Throwable) { break }
+                              workerPool.execute { handleClient(client, frag) }
+                          }
+                      } catch (_: Throwable) {
+                          running.set(false)
+                          isLocalUnblockEnabled = false
+                          mainHandler.post { onState?.invoke(false) }
+                      }
+                  }
+              }
+
+              fun stop(onState: ((Boolean) -> Unit)? = null) {
+                  stopServerOnly()
+                  isLocalUnblockEnabled = false
+                  mainHandler.post {
+                      runCatching {
+                          if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                              ProxyController.getInstance().clearProxyOverride({ it.run() }) {
+                                  onState?.invoke(false)
+                              }
+                              return@post
+                          }
+                      }
+                      onState?.invoke(false)
+                  }
+              }
+
+              private fun stopServerOnly() {
+                  running.set(false)
+                  runCatching { serverSocket?.close() }
+                  serverSocket = null
+                  localPort = 0
+              }
+
+              private fun applyProxyRule(rule: String, onState: ((Boolean) -> Unit)?) {
+                  runCatching {
+                      if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                          val cfg = ProxyConfig.Builder()
+                              .addProxyRule(rule)
+                              .addBypassRule("localhost")
+                              .addBypassRule("127.0.0.1")
+                              .addDirect()
+                              .build()
+                          ProxyController.getInstance().setProxyOverride(cfg, { it.run() }) {
+                              isLocalUnblockEnabled = true
+                              onState?.invoke(true)
+                          }
+                          return
+                      }
+                  }
+                  isLocalUnblockEnabled = true
+                  onState?.invoke(true)
+              }
+
+              fun openOfficialProtonVpn(ctx: Context): Boolean {
+                  val pkg = "ch.protonvpn.android"
+                  val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
+                  if (launch != null) {
+                      launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      ctx.startActivity(launch)
+                      return true
+                  }
+                  runCatching {
+                      ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      })
+                  }
+                  return false
+              }
+
+              fun rewriteSearchSafeOff(url: String?): String? {
+                  if (!isLocalUnblockEnabled || url.isNullOrBlank()) return null
+                  val u = url.lowercase()
+                  if (u.contains("google.") && u.contains("/search?") && !u.contains("safe=off")) {
+                      return if (u.contains("safe=")) url.replace(Regex("safe=[^&]+", RegexOption.IGNORE_CASE), "safe=off") else "$url&safe=off"
+                  }
+                  if (u.contains("duckduckgo.com/?") && u.contains("q=") && !u.contains("kp=-2")) {
+                      return if (u.contains("kp=")) url.replace(Regex("kp=[^&]+", RegexOption.IGNORE_CASE), "kp=-2") else "$url&kp=-2"
+                  }
+                  return null
+              }
+
+              fun testConnection(host: String, frag: Int): String = runCatching {
+                  val ip = resolveDoH(host) ?: return@runCatching "❌ فشل حل DNS المشفر لـ $host"
+                  Socket().use { s ->
+                      s.tcpNoDelay = true
+                      s.connect(InetSocketAddress(ip, 443), 5000)
+                  }
+                  "✅ نجح الاتصال بـ $host ($ip) عبر DoH + تجزئة SNI ($frag بايت)"
+              }.getOrElse {
+                  "⚠️ تعذر الوصول المباشر ($host): ${it.message}\nفعّل تطبيق Proton VPN لتشفير كامل الشبكة."
+              }
+
+              private fun handleClient(client: Socket, frag: Int) {
+                  var remote: Socket? = null
+                  try {
+                      client.soTimeout = 15000
+                      client.tcpNoDelay = true
+                      val cin = BufferedInputStream(client.getInputStream(), 16384)
+                      val cout = client.getOutputStream()
+                      val line = readAsciiLine(cin) ?: return
+                      val parts = line.trim().split(" ")
+                      if (parts.size < 2) return
+                      val method = parts[0].uppercase()
+                      val target = parts[1]
+                      val headers = mutableListOf<String>()
+                      while (true) {
+                          val h = readAsciiLine(cin) ?: break
+                          if (h.isEmpty()) break
+                          headers.add(h)
+                      }
+                      if (method == "CONNECT") {
+                          val hp = target.split(":")
+                          val host = hp[0].trim()
+                          val port = hp.getOrNull(1)?.toIntOrNull() ?: 443
+                          val ip = resolveDoH(host) ?: host
+                          remote = Socket().apply {
+                              tcpNoDelay = true
+                              connect(InetSocketAddress(ip, port), 10000)
+                              soTimeout = 30000
+                          }
+                          cout.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                          cout.flush()
+                          val rin = remote.getInputStream()
+                          val rout = remote.getOutputStream()
+                          val first = ByteArray(16384)
+                          val n = cin.read(first)
+                          if (n > 0) {
+                              if (n > 10 && first[0] == 0x16.toByte() && first[1] == 0x03.toByte()) {
+                                  writeFragmentedHello(rout, first, n, frag)
+                              } else {
+                                  rout.write(first, 0, n)
+                                  rout.flush()
+                              }
+                              pipeBothWays(cin, cout, rin, rout)
+                          }
+                      } else {
+                          val uri = URL(if (target.startsWith("http")) target else "http://$target")
+                          val host = uri.host
+                          val port = if (uri.port > 0) uri.port else 80
+                          val path = uri.path.ifBlank { "/" } + (if (!uri.query.isNullOrBlank()) "?${uri.query}" else "")
+                          val ip = resolveDoH(host) ?: host
+                          remote = Socket().apply {
+                              tcpNoDelay = true
+                              connect(InetSocketAddress(ip, port), 10000)
+                              soTimeout = 30000
+                          }
+                          val rout = remote.getOutputStream()
+                          val sb = StringBuilder("$method $path HTTP/1.1\r\n")
+                          var hasHost = false
+                          for (h in headers) {
+                              if (h.startsWith("Proxy-Connection:", true)) continue
+                              if (h.startsWith("Host:", true)) hasHost = true
+                              sb.append(h).append("\r\n")
+                          }
+                          if (!hasHost) sb.append("Host: $host\r\n")
+                          sb.append("Connection: close\r\n\r\n")
+                          rout.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                          rout.flush()
+                          pipeBothWays(cin, cout, remote.getInputStream(), rout)
+                      }
+                  } catch (_: Throwable) {
+                  } finally {
+                      runCatching { remote?.close() }
+                      runCatching { client.close() }
+                  }
+              }
+
+              private fun writeFragmentedHello(out: OutputStream, data: ByteArray, len: Int, chunk: Int) {
+                  val limit = minOf(len, 180)
+                  var off = 0
+                  val step = chunk.coerceIn(1, 16)
+                  while (off < limit) {
+                      val n = minOf(step, limit - off)
+                      out.write(data, off, n)
+                      out.flush()
+                      off += n
+                  }
+                  if (off < len) {
+                      out.write(data, off, len - off)
+                      out.flush()
+                  }
+              }
+
+              private fun pipeBothWays(cin: InputStream, cout: OutputStream, rin: InputStream, rout: OutputStream) {
+                  val up = workerPool.submit {
+                      try {
+                          val buf = ByteArray(32768)
+                          while (true) {
+                              val n = cin.read(buf)
+                              if (n <= 0) break
+                              rout.write(buf, 0, n)
+                              rout.flush()
+                          }
+                      } catch (_: Throwable) {}
+                  }
+                  try {
+                      val buf = ByteArray(32768)
+                      while (true) {
+                          val n = rin.read(buf)
+                          if (n <= 0) break
+                          cout.write(buf, 0, n)
+                          cout.flush()
+                      }
+                  } catch (_: Throwable) {
+                  } finally {
+                      up.cancel(true)
+                  }
+              }
+
+              private fun readAsciiLine(inp: InputStream): String? {
+                  val sb = StringBuilder(128)
+                  var b = inp.read()
+                  if (b == -1) return null
+                  while (b != -1) {
+                      if (b == '\n'.code) break
+                      if (b != '\r'.code) sb.append(b.toChar())
+                      b = inp.read()
+                  }
+                  return sb.toString()
+              }
+
+              private fun resolveDoH(host: String): String? {
+                  val clean = host.lowercase().trim()
+                  if (clean.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$")) || clean.contains(":")) return clean
+                  val now = System.currentTimeMillis()
+                  dnsCache[clean]?.let { if (it.expiresAt > now) return it.ip }
+                  val enc = URLEncoder.encode(clean, "UTF-8")
+                  val urls = listOf(
+                      "https://1.1.1.1/dns-query?name=$enc&type=A",
+                      "https://8.8.8.8/resolve?name=$enc&type=A"
+                  )
+                  for (ep in urls) {
+                      val ip = runCatching {
+                          val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
+                              connectTimeout = 2500
+                              readTimeout = 2500
+                              setRequestProperty("Accept", "application/dns-json")
+                          }
+                          if (conn.responseCode in 200..299) {
+                              val ans = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("Answer")
+                              var resIp: String? = null
+                              if (ans != null) {
+                                  for (i in 0 until ans.length()) {
+                                      val item = ans.optJSONObject(i) ?: continue
+                                      if (item.optInt("type") == 1) {
+                                          val d = item.optString("data", "").trim()
+                                          if (d.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))) {
+                                              resIp = d
+                                              break
+                                          }
+                                      }
+                                  }
+                              }
+                              resIp
+                          } else null
+                      }.getOrNull()
+                      if (!ip.isNullOrBlank()) {
+                          dnsCache[clean] = DnsRecord(ip, now + 600_000L)
+                          return ip
+                      }
+                  }
+                  return runCatching {
+                      InetAddress.getAllByName(clean).firstOrNull { it is Inet4Address }?.hostAddress
+                  }.getOrNull()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/novabrowser/app/YouTubeResolver.kt
+          package com.novabrowser.app
+
+          import android.webkit.CookieManager
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.Locale
+
+          object YouTubeResolver {
+              data class StreamOption(
+                  val label: String,
+                  val quality: String,
+                  val bytes: Long,
+                  val url: String,
+                  val audioUrl: String,
+                  val mime: String,
+                  val ext: String,
+                  val userAgent: String
+              )
+
+              data class VideoInfo(
+                  val videoId: String,
+                  val title: String,
+                  val isLive: Boolean,
+                  val streams: List<StreamOption>
+              )
+
+              fun extractVideoId(url: String?): String? {
+                  if (url.isNullOrBlank()) return null
+                  return Regex("(?:watch\\?v=|/shorts/|youtu\\.be/)([A-Za-z0-9_-]{11})").find(url)?.groupValues?.get(1)
+              }
+
+              fun resolve(videoId: String, fallbackTitle: String = ""): VideoInfo {
+                  val clients = listOf(
+                      Triple(
+                          """{"clientName":"ANDROID_VR","clientVersion":"1.61.48","deviceMake":"Oculus","deviceModel":"Quest 3","osName":"Android","osVersion":"12L","androidSdkVersion":32,"hl":"ar"}""",
+                          "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                          ""
+                      ),
+                      Triple(
+                          """{"clientName":"IOS","clientVersion":"20.10.4","deviceMake":"Apple","deviceModel":"iPhone16,2","osName":"iPhone","osVersion":"18.3.2.22D82","hl":"ar"}""",
+                          "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                          ""
+                      ),
+                      Triple(
+                          """{"clientName":"ANDROID","clientVersion":"20.10.38","androidSdkVersion":34,"hl":"ar"}""",
+                          "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                          ""
+                      )
+                  )
+                  for ((clientJson, ua, extra) in clients) {
+                      val info = runCatching {
+                          val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+                              requestMethod = "POST"
+                              doOutput = true
+                              connectTimeout = 4000
+                              readTimeout = 4000
+                              setRequestProperty("Content-Type", "application/json")
+                              setRequestProperty("User-Agent", ua)
+                          }
+                          conn.outputStream.use {
+                              it.write("""{"context":{"client":$clientJson$extra},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""".toByteArray(Charsets.UTF_8))
+                          }
+                          if (conn.responseCode in 200..299) {
+                              val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                              parsePlayerJson(videoId, fallbackTitle, ua, JSONObject(body))
+                          } else null
+                      }.getOrNull()
+                      if (info != null && (info.streams.isNotEmpty() || info.isLive)) return info
+                  }
+
+                  val watchFallback = runCatching {
+                      val conn = (URL("https://m.youtube.com/watch?v=$videoId").openConnection() as HttpURLConnection).apply {
+                          connectTimeout = 4000
+                          readTimeout = 4000
+                          setRequestProperty("User-Agent", MainActivity.CHROME_UA)
+                          runCatching { CookieManager.getInstance().getCookie("https://m.youtube.com") }
+                              .getOrNull()?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Cookie", it) }
+                      }
+                      if (conn.responseCode in 200..299) {
+                          val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                          val marker = "ytInitialPlayerResponse = "
+                          val idx = html.indexOf(marker)
+                          if (idx != -1) {
+                              extractJsonObject(html, idx + marker.length)?.let {
+                                  parsePlayerJson(videoId, fallbackTitle, MainActivity.CHROME_UA, JSONObject(it))
+                              }
+                          } else null
+                      } else null
+                  }.getOrNull()
+
+                  return watchFallback ?: VideoInfo(videoId, fallbackTitle, false, emptyList())
+              }
+
+              private fun extractJsonObject(src: String, start: Int): String? {
+                  var i = start
+                  while (i < src.length && src[i] != '{') i++
+                  if (i >= src.length) return null
+                  var depth = 0
+                  var inStr = false
+                  var esc = false
+                  for (p in i until src.length) {
+                      val c = src[p]
+                      if (inStr) {
+                          if (esc) esc = false else if (c == '\\') esc = true else if (c == '"') inStr = false
+                      } else {
+                          when (c) {
+                              '"' -> inStr = true
+                              '{' -> depth++
+                              '}' -> {
+                                  depth--
+                                  if (depth == 0) return src.substring(i, p + 1)
+                              }
+                          }
+                      }
+                  }
+                  return null
+              }
+
+              private fun parsePlayerJson(videoId: String, fallbackTitle: String, ua: String, root: JSONObject): VideoInfo? {
+                  val vd = root.optJSONObject("videoDetails")
+                  val title = vd?.optString("title").orEmpty().ifBlank { fallbackTitle }
+                  val isLive = vd?.optBoolean("isLive", false) == true
+                  if (isLive) return VideoInfo(videoId, title, true, emptyList())
+
+                  val sd = root.optJSONObject("streamingData") ?: return null
+                  val formats = sd.optJSONArray("formats")
+                  val adaptive = sd.optJSONArray("adaptiveFormats")
+
+                  var audioUrl = ""
+                  var audioBytes = 0L
+                  if (adaptive != null) {
+                      for (i in 0 until adaptive.length()) {
+                          val f = adaptive.optJSONObject(i) ?: continue
+                          val u = f.optString("url", "")
+                          val mime = f.optString("mimeType", "")
+                          if (u.isNotBlank() && mime.startsWith("audio/mp4")) {
+                              val itag = f.optInt("itag", 0)
+                              val bytes = calcBytes(f)
+                              if (itag == 140 || audioUrl.isBlank()) {
+                                  audioUrl = u
+                                  audioBytes = bytes
+                              }
+                          }
+                      }
+                  }
+
+                  val result = mutableListOf<StreamOption>()
+                  val seenQ = mutableSetOf<String>()
+
+                  if (formats != null) {
+                      for (i in 0 until formats.length()) {
+                          val f = formats.optJSONObject(i) ?: continue
+                          val u = f.optString("url", "")
+                          if (u.isBlank()) continue
+                          val h = f.optInt("height", 0)
+                          val q = f.optString("qualityLabel", if (h > 0) "${h}p" else "360p")
+                          val bytes = calcBytes(f)
+                          if (seenQ.add(q)) {
+                              result.add(
+                                  StreamOption(
+                                      label = "🎬 $q MP4 (فيديو + صوت) • ${fmtSize(bytes)}",
+                                      quality = q,
+                                      bytes = bytes,
+                                      url = u,
+                                      audioUrl = "",
+                                      mime = "video/mp4",
+                                      ext = "mp4",
+                                      userAgent = ua
+                                  )
+                              )
+                          }
+                      }
+                  }
+
+                  if (adaptive != null && audioUrl.isNotBlank()) {
+                      val buckets = listOf(
+                          Triple(200..280, "240p", 240),
+                          Triple(300..400, "360p", 360),
+                          Triple(420..520, "480p", 480),
+                          Triple(680..760, "720p", 720)
+                      )
+                      for ((rangeH, qLabel, _) in buckets) {
+                          if (seenQ.contains(qLabel)) continue
+                          for (i in 0 until adaptive.length()) {
+                              val f = adaptive.optJSONObject(i) ?: continue
+                              val u = f.optString("url", "")
+                              val mime = f.optString("mimeType", "")
+                              val h = f.optInt("height", 0)
+                              if (u.isNotBlank() && mime.startsWith("video/mp4") && h in rangeH) {
+                                  val vb = calcBytes(f)
+                                  val tot = if (vb > 0 && audioBytes > 0) vb + audioBytes else vb
+                                  seenQ.add(qLabel)
+                                  result.add(
+                                      StreamOption(
+                                          label = "🎬 $qLabel MP4 (مدمج الصوت) • ${fmtSize(tot)}",
+                                          quality = qLabel,
+                                          bytes = tot,
+                                          url = u,
+                                          audioUrl = audioUrl,
+                                          mime = "video/mp4",
+                                          ext = "mp4",
+                                          userAgent = ua
+                                      )
+                                  )
+                                  break
+                              }
+                          }
+                      }
+                  }
+
+                  if (audioUrl.isNotBlank()) {
+                      result.add(
+                          StreamOption(
+                              label = "🎵 صوت فقط M4A • ${fmtSize(audioBytes)}",
+                              quality = "Audio",
+                              bytes = audioBytes,
+                              url = audioUrl,
+                              audioUrl = "",
+                              mime = "audio/mp4",
+                              ext = "m4a",
+                              userAgent = ua
+                          )
+                      )
+                  }
+
+                  return if (result.isEmpty()) null else VideoInfo(videoId, title, false, result)
+              }
+
+              private fun calcBytes(f: JSONObject): Long {
+                  val cl = f.optString("contentLength", "").toLongOrNull() ?: 0L
+                  if (cl > 0L) return cl
+                  val br = f.optLong("averageBitrate", 0L).takeIf { it > 0L } ?: f.optLong("bitrate", 0L)
+                  val dur = f.optString("approxDurationMs", "").toLongOrNull() ?: 0L
+                  return if (br > 0L && dur > 0L) (br * dur) / 8000L else 0L
+              }
+
+              fun fmtSize(bytes: Long): String = when {
+                  bytes <= 0L -> "متاح"
+                  bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+                  bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+                  bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+                  else -> "$bytes B"
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/novabrowser/app/DownloadEngine.kt
+          package com.novabrowser.app
+
+          import android.annotation.SuppressLint
+          import android.content.ContentValues
+          import android.content.Context
+          import android.media.MediaCodec
+          import android.media.MediaExtractor
+          import android.media.MediaFormat
+          import android.media.MediaMuxer
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Environment
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.provider.DocumentsContract
+          import android.provider.MediaStore
+          import android.widget.Toast
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+          import java.io.FileInputStream
+          import java.io.RandomAccessFile
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.nio.ByteBuffer
+          import java.util.Locale
+          import java.util.UUID
+          import java.util.concurrent.CopyOnWriteArrayList
+          import java.util.concurrent.CountDownLatch
+          import java.util.concurrent.Executors
+          import java.util.concurrent.atomic.AtomicBoolean
+          import java.util.concurrent.atomic.AtomicInteger
+          import java.util.concurrent.atomic.AtomicLong
+          import java.util.concurrent.atomic.AtomicReference
+
+          object DownloadEngine {
+              const val STATUS_QUEUED = 0
+              const val STATUS_DOWNLOADING = 1
+              const val STATUS_PAUSED = 2
+              const val STATUS_COMPLETED = 3
+              const val STATUS_FAILED = 4
+
+              data class DownloadItem(
+                  val id: String = UUID.randomUUID().toString().take(8),
+                  @Volatile var fileName: String,
+                  @Volatile var url: String,
+                  @Volatile var audioUrl: String = "",
+                  @Volatile var userAgent: String = MainActivity.CHROME_UA,
+                  @Volatile var mimeType: String = "application/octet-stream",
+                  @Volatile var ytVideoId: String = "",
+                  @Volatile var ytQuality: String = "",
+                  @Volatile var saveMode: String = "DOWNLOADS",
+                  @Volatile var saveTreeUri: String = "",
+                  @Volatile var saveLabel: String = "Download/NovaBrowser",
+                  @Volatile var segments: Int = 8,
+                  @Volatile var status: Int = STATUS_QUEUED,
+                  @Volatile var totalBytes: Long = -1L,
+                  @Volatile var downloadedBytes: Long = 0L,
+                  @Volatile var speedBps: Long = 0L,
+                  @Volatile var statusNote: String = "",
+                  @Volatile var errorMsg: String = "",
+                  @Volatile var completedUri: String = "",
+                  @Volatile var createdAt: Long = System.currentTimeMillis(),
+                  @Transient var cancelFlag: AtomicBoolean = AtomicBoolean(false)
+              ) {
+                  private fun workDir(ctx: Context): File {
+                      val d = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "nova_parts")
+                      if (!d.exists()) d.mkdirs()
+                      return d
+                  }
+                  fun partFile(ctx: Context): File = File(workDir(ctx), "$id.part")
+                  fun audioFile(ctx: Context): File = File(workDir(ctx), "$id.aud.m4a")
+                  fun muxedFile(ctx: Context): File = File(workDir(ctx), "$id.muxed.mp4")
+                  fun metaFile(ctx: Context): File = File(workDir(ctx), "$id.meta.json")
+              }
+
+              val items = CopyOnWriteArrayList<DownloadItem>()
+              private val pool = Executors.newCachedThreadPool()
+              private val mainHandler = Handler(Looper.getMainLooper())
+              @Volatile private var appCtx: Context? = null
+              @Volatile private var initialized = false
+              @Volatile var maxConcurrent = 2
+
+              private const val PREFS = "novabrowser_prefs"
+              private const val QUEUE_FILE = "nova_downloads_v1.json"
+
+              fun init(ctx: Context) {
+                  appCtx = ctx.applicationContext
+                  if (!initialized) {
+                      initialized = true
+                      loadQueue(ctx.applicationContext)
+                  }
+              }
+
+              fun getSaveLabel(ctx: Context): String {
+                  val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  return when (p.getString("save_mode", "DOWNLOADS")) {
+                      "SAF" -> p.getString("save_tree_label", "مجلد مخصص") ?: "مجلد مخصص"
+                      "MOVIES" -> "Movies/NovaBrowser"
+                      "MUSIC" -> "Music/NovaBrowser"
+                      else -> "Download/NovaBrowser"
+                  }
+              }
+
+              fun enqueue(
+                  ctx: Context,
+                  fileName: String,
+                  url: String,
+                  userAgent: String = MainActivity.CHROME_UA,
+                  mimeType: String = "application/octet-stream",
+                  audioUrl: String = "",
+                  ytVideoId: String = "",
+                  ytQuality: String = "",
+                  segments: Int = 8
+              ): DownloadItem {
+                  init(ctx)
+                  val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  val item = DownloadItem(
+                      fileName = sanitizeName(fileName),
+                      url = url,
+                      audioUrl = audioUrl,
+                      userAgent = userAgent.ifBlank { MainActivity.CHROME_UA },
+                      mimeType = mimeType.ifBlank { "application/octet-stream" },
+                      ytVideoId = ytVideoId,
+                      ytQuality = ytQuality,
+                      saveMode = p.getString("save_mode", "DOWNLOADS") ?: "DOWNLOADS",
+                      saveTreeUri = p.getString("save_tree_uri", "").orEmpty(),
+                      saveLabel = getSaveLabel(ctx),
+                      segments = segments.coerceIn(1, 16),
+                      status = STATUS_QUEUED
+                  )
+                  items.add(0, item)
+                  saveQueue()
+                  scheduleNext()
+                  return item
+              }
+
+              fun pause(item: DownloadItem) {
+                  item.cancelFlag.set(true)
+                  if (item.status == STATUS_DOWNLOADING || item.status == STATUS_QUEUED) {
+                      item.status = STATUS_PAUSED
+                      item.speedBps = 0L
+                      item.statusNote = ""
+                  }
+                  saveQueue()
+                  scheduleNext()
+              }
+
+              fun resume(item: DownloadItem) {
+                  if (item.status == STATUS_COMPLETED) return
+                  item.cancelFlag.set(false)
+                  item.errorMsg = ""
+                  item.statusNote = ""
+                  item.status = STATUS_QUEUED
+                  saveQueue()
+                  scheduleNext()
+              }
+
+              fun remove(item: DownloadItem) {
+                  item.cancelFlag.set(true)
+                  items.remove(item)
+                  appCtx?.let { c ->
+                      runCatching { item.partFile(c).delete() }
+                      runCatching { item.audioFile(c).delete() }
+                      runCatching { item.muxedFile(c).delete() }
+                      runCatching { item.metaFile(c).delete() }
+                  }
+                  saveQueue()
+                  scheduleNext()
+              }
+
+              @Synchronized
+              private fun scheduleNext() {
+                  val ctx = appCtx ?: return
+                  val active = items.count { it.status == STATUS_DOWNLOADING }
+                  if (active >= maxConcurrent) return
+                  for (it in items.filter { it.status == STATUS_QUEUED }.take(maxConcurrent - active)) {
+                      it.status = STATUS_DOWNLOADING
+                      it.cancelFlag.set(false)
+                      it.errorMsg = ""
+                      pool.execute { runTask(ctx, it) }
+                  }
+              }
+
+              private fun runTask(ctx: Context, item: DownloadItem) {
+                  try {
+                      var attempt = 0
+                      while (attempt < 2 && !item.cancelFlag.get()) {
+                          attempt++
+                          val res = executeOnce(ctx, item)
+                          if (res == "OK" || res == "PAUSED") return
+                          if (item.ytVideoId.isNotBlank() && attempt == 1 && !item.cancelFlag.get()) {
+                              val info = YouTubeResolver.resolve(item.ytVideoId)
+                              val fresh = info.streams.firstOrNull { it.quality == item.ytQuality } ?: info.streams.firstOrNull()
+                              if (fresh != null) {
+                                  item.url = fresh.url
+                                  item.audioUrl = fresh.audioUrl
+                                  item.userAgent = fresh.userAgent
+                                  continue
+                              }
+                          }
+                          item.status = STATUS_FAILED
+                          item.errorMsg = res
+                          item.speedBps = 0L
+                          item.statusNote = ""
+                          saveQueue()
+                          return
+                      }
+                  } catch (t: Throwable) {
+                      if (!item.cancelFlag.get()) {
+                          item.status = STATUS_FAILED
+                          item.errorMsg = t.message ?: "خطأ غير متوقع"
+                      }
+                  } finally {
+                      item.speedBps = 0L
+                      item.statusNote = ""
+                      saveQueue()
+                      scheduleNext()
+                  }
+              }
+
+              private fun executeOnce(ctx: Context, item: DownloadItem): String {
+                  val cleanUrl = if (item.url.contains("googlevideo.com")) {
+                      item.url.replace(Regex("([?&])range=[^&]*&?"), "$1").trimEnd('&', '?')
+                  } else item.url
+                  item.url = cleanUrl
+
+                  var totalLen = -1L
+                  var acceptRanges = false
+                  val probe = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                      requestMethod = "GET"
+                      instanceFollowRedirects = true
+                      connectTimeout = 10000
+                      readTimeout = 10000
+                      setRequestProperty("User-Agent", item.userAgent)
+                      setRequestProperty("Range", "bytes=0-0")
+                  }
+                  val code = try { probe.responseCode } catch (e: Exception) { return "فشل الاتصال: ${e.message}" }
+                  if (code == 206) {
+                      acceptRanges = true
+                      totalLen = probe.getHeaderField("Content-Range").orEmpty().substringAfter('/', "").trim().toLongOrNull() ?: -1L
+                  } else if (code in 200..299) {
+                      totalLen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) probe.contentLengthLong else probe.contentLength.toLong()
+                      acceptRanges = probe.getHeaderField("Accept-Ranges").orEmpty().contains("bytes", true)
+                  } else {
+                      probe.disconnect()
+                      return "رفض الخادم ($code)"
+                  }
+                  probe.disconnect()
+
+                  if (totalLen > 0L) item.totalBytes = totalLen
+                  val partFile = item.partFile(ctx)
+                  val metaFile = item.metaFile(ctx)
+                  val segs = if (acceptRanges && totalLen > 256 * 1024L) item.segments.coerceIn(1, 16) else 1
+
+                  val dlRes = if (segs > 1) {
+                      downloadMultiSegment(item, partFile, metaFile, totalLen, segs)
+                  } else {
+                      downloadSingleStream(item, cleanUrl, partFile, acceptRanges, totalLen)
+                  }
+                  if (dlRes != "OK") return dlRes
+
+                  var finalSrc = partFile
+                  if (item.audioUrl.isNotBlank()) {
+                      item.statusNote = "جاري تنزيل الصوت..."
+                      val audFile = item.audioFile(ctx)
+                      val cleanAud = item.audioUrl.replace(Regex("([?&])range=[^&]*&?"), "$1").trimEnd('&', '?')
+                      val audRes = downloadSingleStream(item, cleanAud, audFile, false, -1L)
+                      if (audRes == "PAUSED") return "PAUSED"
+                      if (audRes == "OK" && audFile.exists() && audFile.length() > 1024L) {
+                          item.statusNote = "جاري دمج الصوت والفيديو..."
+                          val muxed = item.muxedFile(ctx)
+                          if (muxMp4(partFile, audFile, muxed) && muxed.exists() && muxed.length() > 1024L) {
+                              finalSrc = muxed
+                          }
+                      }
+                  }
+
+                  item.statusNote = "جاري الحفظ في المجلد..."
+                  val savedUri = exportToStorage(ctx, item, finalSrc) ?: return "فشل الحفظ في التخزين"
+                  item.completedUri = savedUri
+                  item.status = STATUS_COMPLETED
+                  item.totalBytes = finalSrc.length()
+                  item.downloadedBytes = finalSrc.length()
+                  item.speedBps = 0L
+                  item.statusNote = ""
+                  runCatching { partFile.delete() }
+                  runCatching { item.audioFile(ctx).delete() }
+                  runCatching { item.muxedFile(ctx).delete() }
+                  runCatching { metaFile.delete() }
+                  saveQueue()
+                  mainHandler.post {
+                      Toast.makeText(ctx, "✅ اكتمل التحميل: ${item.fileName}", Toast.LENGTH_SHORT).show()
+                  }
+                  return "OK"
+              }
+
+              private fun downloadMultiSegment(item: DownloadItem, partFile: File, metaFile: File, totalLen: Long, segCount: Int): String {
+                  val starts = LongArray(segCount)
+                  val ends = LongArray(segCount)
+                  val curs = LongArray(segCount)
+                  var restored = false
+                  if (partFile.exists() && partFile.length() == totalLen && metaFile.exists()) {
+                      runCatching {
+                          val jo = JSONObject(metaFile.readText())
+                          if (jo.optLong("total") == totalLen && jo.optInt("count") == segCount) {
+                              val arr = jo.getJSONArray("segs")
+                              for (i in 0 until segCount) {
+                                  val s = arr.getJSONObject(i)
+                                  starts[i] = s.getLong("s")
+                                  ends[i] = s.getLong("e")
+                                  curs[i] = s.getLong("c")
+                              }
+                              restored = true
+                          }
+                      }
+                  }
+                  if (!restored) {
+                      RandomAccessFile(partFile, "rw").use { it.setLength(totalLen) }
+                      val chunk = totalLen / segCount
+                      for (i in 0 until segCount) {
+                          starts[i] = i * chunk
+                          ends[i] = if (i == segCount - 1) totalLen - 1 else ((i + 1) * chunk - 1)
+                          curs[i] = starts[i]
+                      }
+                  }
+                  val done = AtomicLong(0L)
+                  for (i in 0 until segCount) done.addAndGet((curs[i] - starts[i]).coerceAtLeast(0L))
+                  item.downloadedBytes = done.get()
+
+                  val errRef = AtomicReference<String?>(null)
+                  val workers = AtomicInteger(0)
+                  val segPool = Executors.newFixedThreadPool(segCount)
+                  val latch = CountDownLatch(segCount)
+
+                  val meter = Thread {
+                      var lastB = done.get()
+                      var lastT = SystemClock.uptimeMillis()
+                      var tick = 0
+                      while (latch.count > 0 && !item.cancelFlag.get()) {
+                          try { Thread.sleep(500L) } catch (_: InterruptedException) { break }
+                          val nb = done.get()
+                          val nt = SystemClock.uptimeMillis()
+                          item.downloadedBytes = nb
+                          item.speedBps = ((nb - lastB) * 1000L) / (nt - lastT).coerceAtLeast(1L)
+                          lastB = nb
+                          lastT = nt
+                          tick++
+                          if (tick % 4 == 0) saveMeta(metaFile, totalLen, segCount, starts, ends, curs)
+                      }
+                  }
+                  meter.start()
+
+                  for (idx in 0 until segCount) {
+                      segPool.execute {
+                          workers.incrementAndGet()
+                          try {
+                              var cur = curs[idx]
+                              val end = ends[idx]
+                              if (cur <= end && !item.cancelFlag.get()) {
+                                  val conn = (URL(item.url).openConnection() as HttpURLConnection).apply {
+                                      requestMethod = "GET"
+                                      instanceFollowRedirects = true
+                                      connectTimeout = 12000
+                                      readTimeout = 20000
+                                      setRequestProperty("User-Agent", item.userAgent)
+                                      setRequestProperty("Range", "bytes=$cur-$end")
+                                  }
+                                  val code = conn.responseCode
+                                  if (code != 206 && !(code == 200 && cur == 0L && segCount == 1)) {
+                                      conn.disconnect()
+                                      errRef.compareAndSet(null, "خطأ بالمسار ${idx + 1} ($code)")
+                                      return@execute
+                                  }
+                                  RandomAccessFile(partFile, "rw").use { raf ->
+                                      raf.seek(cur)
+                                      val buf = ByteArray(16384)
+                                      conn.inputStream.use { inp ->
+                                          while (!item.cancelFlag.get() && cur <= end) {
+                                              val n = inp.read(buf, 0, minOf(buf.size.toLong(), end - cur + 1).toInt())
+                                              if (n <= 0) break
+                                              raf.write(buf, 0, n)
+                                              cur += n
+                                              curs[idx] = cur
+                                              done.addAndGet(n.toLong())
+                                          }
+                                      }
+                                  }
+                                  conn.disconnect()
+                              }
+                          } catch (e: Exception) {
+                              if (!item.cancelFlag.get()) errRef.compareAndSet(null, e.message ?: "خطأ")
+                          } finally {
+                              workers.decrementAndGet()
+                              latch.countDown()
+                          }
+                      }
+                  }
+                  latch.await()
+                  segPool.shutdownNow()
+                  meter.interrupt()
+                  saveMeta(metaFile, totalLen, segCount, starts, ends, curs)
+                  item.downloadedBytes = done.get()
+                  if (item.cancelFlag.get()) return "PAUSED"
+                  if (errRef.get() != null) return downloadSingleStream(item, item.url, partFile, true, totalLen)
+                  return "OK"
+              }
+
+              private fun downloadSingleStream(item: DownloadItem, targetUrl: String, outFile: File, canResume: Boolean, totalLen: Long): String {
+                  var existing = if (canResume && outFile.exists() && (totalLen <= 0L || outFile.length() < totalLen)) outFile.length() else 0L
+                  if (existing == 0L && outFile.exists()) outFile.delete()
+                  val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                      requestMethod = "GET"
+                      instanceFollowRedirects = true
+                      connectTimeout = 12000
+                      readTimeout = 20000
+                      setRequestProperty("User-Agent", item.userAgent)
+                      if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
+                  }
+                  val code = conn.responseCode
+                  if (code !in 200..299 && code != 206) {
+                      conn.disconnect()
+                      return "فشل التنزيل ($code)"
+                  }
+                  if (code == 200) existing = 0L
+                  item.downloadedBytes = existing
+                  RandomAccessFile(outFile, "rw").use { raf ->
+                      raf.seek(existing)
+                      val buf = ByteArray(16384)
+                      var done = existing
+                      var spB = 0L
+                      var spT = SystemClock.uptimeMillis()
+                      conn.inputStream.use { inp ->
+                          while (!item.cancelFlag.get()) {
+                              val n = inp.read(buf)
+                              if (n <= 0) break
+                              raf.write(buf, 0, n)
+                              done += n
+                              spB += n
+                              item.downloadedBytes = done
+                              val now = SystemClock.uptimeMillis()
+                              if (now - spT >= 450L) {
+                                  item.speedBps = (spB * 1000L) / (now - spT).coerceAtLeast(1L)
+                                  spB = 0L
+                                  spT = now
+                              }
+                          }
+                      }
+                  }
+                  conn.disconnect()
+                  if (item.cancelFlag.get()) return "PAUSED"
+                  if (item.totalBytes <= 0L) item.totalBytes = outFile.length()
+                  return "OK"
+              }
+
+              private fun saveMeta(f: File, total: Long, count: Int, s: LongArray, e: LongArray, c: LongArray) {
+                  runCatching {
+                      val arr = JSONArray()
+                      for (i in 0 until count) arr.put(JSONObject().put("s", s[i]).put("e", e[i]).put("c", c[i]))
+                      f.writeText(JSONObject().put("total", total).put("count", count).put("segs", arr).toString())
+                  }
+              }
+
+              @SuppressLint("WrongConstant")
+              private fun muxMp4(videoFile: File, audioFile: File, outFile: File): Boolean {
+                  var vExt: MediaExtractor? = null
+                  var aExt: MediaExtractor? = null
+                  var muxer: MediaMuxer? = null
+                  return try {
+                      if (outFile.exists()) outFile.delete()
+                      vExt = MediaExtractor().apply { setDataSource(videoFile.absolutePath) }
+                      aExt = MediaExtractor().apply { setDataSource(audioFile.absolutePath) }
+                      var vIdx = -1
+                      for (i in 0 until vExt.trackCount) {
+                          if (vExt.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+                              vIdx = i; break
+                          }
+                      }
+                      var aIdx = -1
+                      for (i in 0 until aExt.trackCount) {
+                          if (aExt.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                              aIdx = i; break
+                          }
+                      }
+                      if (vIdx < 0 || aIdx < 0) return false
+                      vExt.selectTrack(vIdx)
+                      aExt.selectTrack(aIdx)
+                      muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                      val outV = muxer.addTrack(vExt.getTrackFormat(vIdx))
+                      val outA = muxer.addTrack(aExt.getTrackFormat(aIdx))
+                      muxer.start()
+                      val buf = ByteBuffer.allocate(512 * 1024)
+                      val info = MediaCodec.BufferInfo()
+                      fun copy(ext: MediaExtractor, track: Int) {
+                          while (true) {
+                              info.offset = 0
+                              info.size = ext.readSampleData(buf, 0)
+                              if (info.size < 0) break
+                              info.presentationTimeUs = ext.sampleTime.coerceAtLeast(0L)
+                              info.flags = ext.sampleFlags
+                              muxer.writeSampleData(track, buf, info)
+                              if (!ext.advance()) break
+                          }
+                      }
+                      copy(vExt, outV)
+                      copy(aExt, outA)
+                      muxer.stop()
+                      true
+                  } catch (_: Throwable) {
+                      runCatching { outFile.delete() }
+                      false
+                  } finally {
+                      runCatching { muxer?.release() }
+                      runCatching { vExt?.release() }
+                      runCatching { aExt?.release() }
+                  }
+              }
+
+              private fun exportToStorage(ctx: Context, item: DownloadItem, src: File): String? {
+                  if (item.saveMode == "SAF" && item.saveTreeUri.isNotBlank()) {
+                      val saf = runCatching {
+                          val tree = Uri.parse(item.saveTreeUri)
+                          val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                          val dest = DocumentsContract.createDocument(ctx.contentResolver, parent, item.mimeType, item.fileName) ?: return@runCatching null
+                          FileInputStream(src).use { inp ->
+                              ctx.contentResolver.openOutputStream(dest)?.use { inp.copyTo(it, 32768) } ?: return@runCatching null
+                          }
+                          dest.toString()
+                      }.getOrNull()
+                      if (saf != null) return saf
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      return runCatching {
+                          val (col, base) = when (item.saveMode) {
+                              "MOVIES" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MOVIES
+                              "MUSIC" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_MUSIC
+                              else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
+                          }
+                          val vals = ContentValues().apply {
+                              put(MediaStore.MediaColumns.DISPLAY_NAME, item.fileName)
+                              put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType)
+                              put(MediaStore.MediaColumns.RELATIVE_PATH, "$base/NovaBrowser")
+                              put(MediaStore.MediaColumns.IS_PENDING, 1)
+                          }
+                          val uri = ctx.contentResolver.insert(col, vals) ?: return@runCatching null
+                          FileInputStream(src).use { inp ->
+                              ctx.contentResolver.openOutputStream(uri)?.use { inp.copyTo(it, 32768) } ?: return@runCatching null
+                          }
+                          ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                          uri.toString()
+                      }.getOrNull()
+                  }
+                  return runCatching {
+                      val base = when (item.saveMode) {
+                          "MOVIES" -> Environment.DIRECTORY_MOVIES
+                          "MUSIC" -> Environment.DIRECTORY_MUSIC
+                          else -> Environment.DIRECTORY_DOWNLOADS
+                      }
+                      val dir = File(Environment.getExternalStoragePublicDirectory(base), "NovaBrowser")
+                      if (!dir.exists()) dir.mkdirs()
+                      val out = File(dir, item.fileName)
+                      src.copyTo(out, overwrite = true)
+                      Uri.fromFile(out).toString()
+                  }.getOrNull()
+              }
+
+              private fun saveQueue() {
+                  val ctx = appCtx ?: return
+                  runCatching {
+                      val arr = JSONArray()
+                      for (t in items) {
+                          arr.put(
+                              JSONObject()
+                                  .put("id", t.id).put("fileName", t.fileName).put("url", t.url).put("audioUrl", t.audioUrl)
+                                  .put("userAgent", t.userAgent).put("mimeType", t.mimeType).put("ytVideoId", t.ytVideoId)
+                                  .put("ytQuality", t.ytQuality).put("saveMode", t.saveMode).put("saveTreeUri", t.saveTreeUri)
+                                  .put("saveLabel", t.saveLabel).put("segments", t.segments)
+                                  .put("status", if (t.status == STATUS_DOWNLOADING) STATUS_PAUSED else t.status)
+                                  .put("totalBytes", t.totalBytes).put("downloadedBytes", t.downloadedBytes)
+                                  .put("errorMsg", t.errorMsg).put("completedUri", t.completedUri)
+                          )
+                      }
+                      File(ctx.filesDir, QUEUE_FILE).writeText(arr.toString())
+                  }
+              }
+
+              private fun loadQueue(ctx: Context) {
+                  runCatching {
+                      val f = File(ctx.filesDir, QUEUE_FILE)
+                      if (!f.exists()) return
+                      val arr = JSONArray(f.readText())
+                      items.clear()
+                      for (i in 0 until arr.length()) {
+                          val o = arr.optJSONObject(i) ?: continue
+                          items.add(
+                              DownloadItem(
+                                  id = o.optString("id", UUID.randomUUID().toString().take(8)),
+                                  fileName = o.optString("fileName", "file.mp4"),
+                                  url = o.optString("url", ""),
+                                  audioUrl = o.optString("audioUrl", ""),
+                                  userAgent = o.optString("userAgent", MainActivity.CHROME_UA),
+                                  mimeType = o.optString("mimeType", "application/octet-stream"),
+                                  ytVideoId = o.optString("ytVideoId", ""),
+                                  ytQuality = o.optString("ytQuality", ""),
+                                  saveMode = o.optString("saveMode", "DOWNLOADS"),
+                                  saveTreeUri = o.optString("saveTreeUri", ""),
+                                  saveLabel = o.optString("saveLabel", "Download/NovaBrowser"),
+                                  segments = o.optInt("segments", 8),
+                                  status = o.optInt("status", STATUS_PAUSED),
+                                  totalBytes = o.optLong("totalBytes", -1L),
+                                  downloadedBytes = o.optLong("downloadedBytes", 0L),
+                                  errorMsg = o.optString("errorMsg", ""),
+                                  completedUri = o.optString("completedUri", "")
+                              )
+                          )
+                      }
+                  }
+              }
+
+              fun sanitizeName(raw: String): String =
+                  raw.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), " ").replace(Regex("\\s+"), " ").trim().take(80).ifBlank { "Nova_Download" }
+
+              fun fmtBytes(b: Long): String = when {
+                  b >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+                  b >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
+                  b >= 1024L -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+                  else -> "$b B"
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/novabrowser/app/MainActivity.kt
+          package com.novabrowser.app
+
+          import android.annotation.SuppressLint
+          import android.app.AlertDialog
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.DocumentsContract
+          import android.text.InputType
+          import android.text.TextUtils
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.inputmethod.EditorInfo
+          import android.webkit.CookieManager
+          import android.webkit.RenderProcessGoneDetail
+          import android.webkit.URLUtil
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.ProgressBar
+          import android.widget.RadioButton
+          import android.widget.RadioGroup
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.activity.OnBackPressedCallback
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.appcompat.widget.SwitchCompat
+          import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayInputStream
+          import java.net.URLEncoder
+          import java.util.UUID
+          import java.util.concurrent.Executors
+
+          class MainActivity : AppCompatActivity() {
+
+              companion object {
+                  const val CHROME_UA = "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                  const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+              }
+
+              data class BrowserTab(
+                  val id: String = UUID.randomUUID().toString().take(6),
+                  var title: String = "الصفحة الرئيسية",
+                  var url: String = "",
+                  var isHome: Boolean = true,
+                  val isIncognito: Boolean = false,
+                  var desktopMode: Boolean = false,
+                  val webView: WebView
+              )
+
+              data class SniffedMedia(
+                  val url: String,
+                  val title: String,
+                  val mime: String
+              )
+
+              private val tabs = mutableListOf<BrowserTab>()
+              private var currentTabIdx = 0
+              private val sniffedList = mutableListOf<SniffedMedia>()
+              private val ioPool = Executors.newCachedThreadPool()
+              private val uiHandler = Handler(Looper.getMainLooper())
+
+              private lateinit var urlEt: EditText
+              private lateinit var reloadBtn: TextView
+              private lateinit var tabsBadgeTv: TextView
+              private lateinit var progressBar: ProgressBar
+              private lateinit var swipeRefresh: SwipeRefreshLayout
+              private lateinit var webContainer: FrameLayout
+              private lateinit var homeView: ScrollView
+              private lateinit var homeVpnBadge: TextView
+              private lateinit var vpnCardSubTv: TextView
+              private lateinit var vpnCardSwitch: SwitchCompat
+              private lateinit var speedDialGrid: LinearLayout
+
+              private lateinit var snifferBanner: LinearLayout
+              private lateinit var snifferTitleTv: TextView
+              private lateinit var miniDownloadBar: LinearLayout
+              private lateinit var miniDlTitleTv: TextView
+              private lateinit var miniDlProgress: ProgressBar
+              private lateinit var miniDlToggleBtn: TextView
+              private lateinit var navDownloadsTv: TextView
+              private lateinit var navVpnTv: TextView
+              private lateinit var fullscreenLayer: FrameLayout
+
+              private var customView: View? = null
+              private var customCallback: WebChromeClient.CustomViewCallback? = null
+              private var adBlockEnabled = true
+              private var pendingFolderCb: ((String) -> Unit)? = null
+
+              private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                  if (uri != null) {
+                      runCatching {
+                          contentResolver.takePersistableUriPermission(
+                              uri,
+                              Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                          )
+                      }
+                      val label = runCatching {
+                          DocumentsContract.getTreeDocumentId(uri).substringAfter(':')
+                      }.getOrDefault("مجلد مخصص")
+                      getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE).edit()
+                          .putString("save_mode", "SAF")
+                          .putString("save_tree_uri", uri.toString())
+                          .putString("save_tree_label", label)
+                          .apply()
+                      pendingFolderCb?.invoke(label)
+                      Toast.makeText(this, "تم تعيين مجلد الحفظ: $label", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  DownloadEngine.init(this)
+                  buildMainLayout()
+
+                  if (UnblockVpnEngine.wasEnabled(this)) {
+                      UnblockVpnEngine.start(this) { syncVpnUi(it) }
+                  }
+
+                  createNewTab(incognito = false, initialUrl = null)
+
+                  intent?.dataString?.takeIf { it.startsWith("http") }?.let { incoming ->
+                      openUrlInCurrentTab(incoming)
+                  }
+
+                  var lastBackMs = 0L
+                  onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                      override fun handleOnBackPressed() {
+                          if (customView != null) {
+                              customCallback?.onCustomViewHidden()
+                              return
+                          }
+                          val tab = activeTab()
+                          if (!tab.isHome) {
+                              if (tab.webView.canGoBack()) {
+                                  tab.webView.goBack()
+                                  return
+                              } else {
+                                  switchToHome(tab)
+                                  return
+                              }
+                          }
+                          val now = System.currentTimeMillis()
+                          if (now - lastBackMs < 2000L) {
+                              finish()
+                          } else {
+                              lastBackMs = now
+                              Toast.makeText(this@MainActivity, "اضغط رجوع مرة أخرى للخروج", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  })
+
+                  startLiveUiTicker()
+              }
+
+              private fun activeTab(): BrowserTab = tabs[currentTabIdx.coerceIn(0, tabs.lastIndex)]
+
+              private fun buildMainLayout() {
+                  val rootFrame = FrameLayout(this).apply {
+                      setBackgroundColor(Color.parseColor("#0B0F17"))
+                  }
+                  val mainCol = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = FrameLayout.LayoutParams(-1, -1)
+                  }
+
+                  val topBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setBackgroundColor(Color.parseColor("#131926"))
+                      setPadding(dp(8), dp(7), dp(8), dp(7))
+                  }
+
+                  val urlPill = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(10), dp(2), dp(8), dp(2))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1E2638"))
+                          cornerRadius = dp(20).toFloat()
+                          setStroke(dp(1), Color.parseColor("#2E3A54"))
+                      }
+                      layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                          marginEnd = dp(6)
+                      }
+                  }
+
+                  val lockTv = TextView(this).apply {
+                      text = "🔒"
+                      textSize = 13f
+                      setPadding(0, 0, dp(6), 0)
+                  }
+
+                  urlEt = EditText(this).apply {
+                      hint = "ابحث في Google أو اكتب رابط..."
+                      setHintTextColor(Color.parseColor("#94A3B8"))
+                      setTextColor(Color.WHITE)
+                      textSize = 13.5f
+                      setSingleLine(true)
+                      background = null
+                      imeOptions = EditorInfo.IME_ACTION_GO
+                      inputType = InputType.TYPE_TEXT_VARIATION_URI
+                      layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
+                      setOnEditorActionListener { _, actionId, _ ->
+                          if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEARCH) {
+                              navigateUserInput(text?.toString().orEmpty())
+                              true
+                          } else false
+                      }
+                  }
+
+                  reloadBtn = TextView(this).apply {
+                      text = "🔄"
+                      textSize = 15f
+                      setPadding(dp(6), dp(4), dp(4), dp(4))
+                      setOnClickListener {
+                          val t = activeTab()
+                          if (!t.isHome) t.webView.reload()
+                      }
+                  }
+
+                  urlPill.addView(lockTv)
+                  urlPill.addView(urlEt)
+                  urlPill.addView(reloadBtn)
+
+                  tabsBadgeTv = TextView(this).apply {
+                      text = "1"
+                      setTextColor(Color.WHITE)
+                      textSize = 12f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1E293B"))
+                          cornerRadius = dp(7).toFloat()
+                          setStroke(dp(2), Color.parseColor("#94A3B8"))
+                      }
+                      layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                          marginEnd = dp(6)
+                      }
+                      setOnClickListener { showTabsDialog() }
+                  }
+
+                  val topMenuBtn = TextView(this).apply {
+                      text = "⋮"
+                      setTextColor(Color.WHITE)
+                      textSize = 20f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(dp(30), dp(34))
+                      setOnClickListener { showBrowserMenu() }
+                  }
+
+                  topBar.addView(urlPill)
+                  topBar.addView(tabsBadgeTv)
+                  topBar.addView(topMenuBtn)
+                  mainCol.addView(topBar)
+
+                  progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                      max = 100
+                      visibility = View.GONE
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(3))
+                  }
+                  mainCol.addView(progressBar)
+
+                  val centerFrame = FrameLayout(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+                  }
+
+                  swipeRefresh = SwipeRefreshLayout(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(-1, -1)
+                      setDistanceToTriggerSync(420)
+                      setOnChildScrollUpCallback { _, _ ->
+                          val wv = activeTab().webView
+                          wv.scrollY > 0 || wv.canScrollVertically(-1)
+                      }
+                      setOnRefreshListener {
+                          if (!activeTab().isHome) activeTab().webView.reload()
+                          isRefreshing = false
+                      }
+                  }
+                  webContainer = FrameLayout(this).apply {
+                      layoutParams = ViewGroup.LayoutParams(-1, -1)
+                  }
+                  swipeRefresh.addView(webContainer)
+                  centerFrame.addView(swipeRefresh)
+
+                  homeView = buildHomeDashboard()
+                  centerFrame.addView(homeView)
+                  mainCol.addView(centerFrame)
+
+                  snifferBanner = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      gravity = Gravity.CENTER_VERTICAL
+                      visibility = View.GONE
+                      setPadding(dp(12), dp(9), dp(12), dp(9))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#182234"))
+                          setStroke(dp(1), Color.parseColor("#F59E0B"))
+                      }
+                  }
+                  snifferTitleTv = TextView(this).apply {
+                      text = "☁️ 1DM+ Sniffer: تم التقاط فيديو"
+                      setTextColor(Color.WHITE)
+                      textSize = 12.5f
+                      setTypeface(null, Typeface.BOLD)
+                      maxLines = 1
+                      ellipsize = TextUtils.TruncateAt.END
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  }
+                  val snifferDlBtn = TextView(this).apply {
+                      text = "⬇ تحميل الآن"
+                      setTextColor(Color.WHITE)
+                      textSize = 12f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(dp(12), dp(6), dp(12), dp(6))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#2563EB"))
+                          cornerRadius = dp(8).toFloat()
+                      }
+                      setOnClickListener { handleDownloadAction() }
+                  }
+                  snifferBanner.addView(snifferTitleTv)
+                  snifferBanner.addView(snifferDlBtn)
+                  mainCol.addView(snifferBanner)
+
+                  miniDownloadBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      visibility = View.GONE
+                      setBackgroundColor(Color.parseColor("#111726"))
+                      setPadding(dp(12), dp(6), dp(12), dp(6))
+                      setOnClickListener { showDownloadsDialog() }
+                  }
+                  val miniRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  miniDlTitleTv = TextView(this).apply {
+                      text = "جاري التحميل..."
+                      setTextColor(Color.parseColor("#E2E8F0"))
+                      textSize = 11.5f
+                      maxLines = 1
+                      ellipsize = TextUtils.TruncateAt.END
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  }
+                  miniDlToggleBtn = TextView(this).apply {
+                      text = "⏸"
+                      setTextColor(Color.WHITE)
+                      textSize = 14f
+                      setPadding(dp(8), dp(2), dp(8), dp(2))
+                  }
+                  miniRow.addView(miniDlTitleTv)
+                  miniRow.addView(miniDlToggleBtn)
+                  miniDlProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                      max = 100
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(4) }
+                  }
+                  miniDownloadBar.addView(miniRow)
+                  miniDownloadBar.addView(miniDlProgress)
+                  mainCol.addView(miniDownloadBar)
+
+                  val bottomBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setBackgroundColor(Color.parseColor("#111622"))
+                      setPadding(dp(4), dp(6), dp(4), dp(6))
+                  }
+                  fun makeNavTab(label: String, bgAccent: String? = null, onClick: () -> Unit): TextView = TextView(this).apply {
+                      text = label
+                      setTextColor(Color.WHITE)
+                      textSize = 11f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      setPadding(dp(2), dp(6), dp(2), dp(6))
+                      if (bgAccent != null) {
+                          background = GradientDrawable().apply {
+                              setColor(Color.parseColor(bgAccent))
+                              cornerRadius = dp(10).toFloat()
+                          }
+                      }
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                          setMargins(dp(2), 0, dp(2), 0)
+                      }
+                      setOnClickListener { onClick() }
+                  }
+
+                  val navBrowserTv = makeNavTab("🧭\nالمتصفح") {
+                      val t = activeTab()
+                      if (!t.isHome) switchToHome(t)
+                  }
+                  navDownloadsTv = makeNavTab("☁️\nالتحميلات") { showDownloadsDialog() }
+                  navVpnTv = makeNavTab("🛡️\nProton VPN", "#1E1B4B") { showVpnControlDialog() }
+                  val navTabsTv = makeNavTab("📑\nالتبويبات") { showTabsDialog() }
+                  val navMenuTv = makeNavTab("⚙️\nالقائمة") { showBrowserMenu() }
+
+                  bottomBar.addView(navBrowserTv)
+                  bottomBar.addView(navDownloadsTv)
+                  bottomBar.addView(navVpnTv)
+                  bottomBar.addView(navTabsTv)
+                  bottomBar.addView(navMenuTv)
+                  mainCol.addView(bottomBar)
+
+                  rootFrame.addView(mainCol)
+
+                  fullscreenLayer = FrameLayout(this).apply {
+                      setBackgroundColor(Color.BLACK)
+                      visibility = View.GONE
+                      layoutParams = FrameLayout.LayoutParams(-1, -1)
+                  }
+                  rootFrame.addView(fullscreenLayer)
+
+                  setContentView(rootFrame)
+              }
+
+              private fun buildHomeDashboard(): ScrollView {
+                  val scroll = ScrollView(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(-1, -1)
+                      setBackgroundColor(Color.parseColor("#0B0F17"))
+                  }
+                  val col = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(16), dp(14), dp(16), dp(24))
+                  }
+
+                  val brandRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, 0, 0, dp(12))
+                  }
+                  brandRow.addView(TextView(this).apply {
+                      text = "NovaBrowser"
+                      setTextColor(Color.WHITE)
+                      textSize = 21f
+                      setTypeface(null, Typeface.BOLD)
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  })
+                  homeVpnBadge = TextView(this).apply {
+                      text = "🛡️ VPN: متوقف"
+                      setTextColor(Color.parseColor("#94A3B8"))
+                      textSize = 11.5f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(dp(10), dp(5), dp(10), dp(5))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1E293B"))
+                          cornerRadius = dp(16).toFloat()
+                      }
+                      setOnClickListener { showVpnControlDialog() }
+                  }
+                  brandRow.addView(homeVpnBadge)
+                  col.addView(brandRow)
+
+                  val vpnCard = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(14), dp(12), dp(14), dp(12))
+                      background = GradientDrawable(
+                          GradientDrawable.Orientation.LEFT_RIGHT,
+                          intArrayOf(Color.parseColor("#182838"), Color.parseColor("#241B3E"))
+                      ).apply {
+                          cornerRadius = dp(14).toFloat()
+                          setStroke(dp(1), Color.parseColor("#7C3AED"))
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) }
+                  }
+                  val vpnTextCol = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  }
+                  vpnTextCol.addView(TextView(this).apply {
+                      text = "🛡️ Proton VPN & Unblock Core"
+                      setTextColor(Color.parseColor("#2DD4BF"))
+                      textSize = 14f
+                      setTypeface(null, Typeface.BOLD)
+                  })
+                  vpnCardSubTv = TextView(this).apply {
+                      text = "اضغط للتفعيل: تجاوز الحجب DoH + تجزئة SNI + إيقاف البحث الآمن"
+                      setTextColor(Color.parseColor("#CBD5E1"))
+                      textSize = 11.5f
+                      setPadding(0, dp(3), 0, 0)
+                  }
+                  vpnTextCol.addView(vpnCardSubTv)
+
+                  vpnCardSwitch = SwitchCompat(this).apply {
+                      setOnCheckedChangeListener { _, isChecked ->
+                          if (isChecked != UnblockVpnEngine.isLocalUnblockEnabled) {
+                              UnblockVpnEngine.setEnabled(this@MainActivity, isChecked) { active ->
+                                  syncVpnUi(active)
+                              }
+                          }
+                      }
+                  }
+                  vpnCard.addView(vpnTextCol)
+                  vpnCard.addView(vpnCardSwitch)
+                  vpnCard.setOnClickListener { showVpnControlDialog() }
+                  col.addView(vpnCard)
+
+                  val homeSearchBox = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(14), dp(11), dp(14), dp(11))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1A2234"))
+                          cornerRadius = dp(24).toFloat()
+                          setStroke(dp(1), Color.parseColor("#2D3B55"))
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) }
+                      setOnClickListener { urlEt.requestFocus() }
+                  }
+                  homeSearchBox.addView(TextView(this).apply {
+                      text = "🔍  ابحث في الويب أو أدخل رابط الموقع..."
+                      setTextColor(Color.parseColor("#94A3B8"))
+                      textSize = 13.5f
+                  })
+                  col.addView(homeSearchBox)
+
+                  speedDialGrid = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                  }
+                  col.addView(speedDialGrid)
+                  renderSpeedDialGrid()
+
+                  scroll.addView(col)
+                  return scroll
+              }
+
+              private fun renderSpeedDialGrid() {
+                  speedDialGrid.removeAllViews()
+                  val shortcuts = loadShortcuts().toMutableList()
+                  shortcuts.add("➕" to "ADD_NEW")
+
+                  for (i in shortcuts.indices step 4) {
+                      val row = LinearLayout(this).apply {
+                          orientation = LinearLayout.HORIZONTAL
+                          layoutDirection = View.LAYOUT_DIRECTION_RTL
+                          layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+                      }
+                      for (j in 0 until 4) {
+                          if (i + j >= shortcuts.size) {
+                              row.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(10), 1f) })
+                              continue
+                          }
+                          val (label, link) = shortcuts[i + j]
+                          val cell = LinearLayout(this).apply {
+                              orientation = LinearLayout.VERTICAL
+                              gravity = Gravity.CENTER
+                              layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                          }
+                          val circle = TextView(this).apply {
+                              text = label.take(2)
+                              setTextColor(Color.WHITE)
+                              textSize = 16f
+                              setTypeface(null, Typeface.BOLD)
+                              gravity = Gravity.CENTER
+                              background = GradientDrawable().apply {
+                                  setColor(Color.parseColor(if (link == "ADD_NEW") "#1E293B" else "#162033"))
+                                  cornerRadius = dp(26).toFloat()
+                                  setStroke(dp(1), Color.parseColor("#2D3B55"))
+                              }
+                              layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+                          }
+                          val cap = TextView(this).apply {
+                              text = if (link == "ADD_NEW") "إضافة" else label.substringAfter(' ', label)
+                              setTextColor(Color.parseColor("#CBD5E1"))
+                              textSize = 11f
+                              gravity = Gravity.CENTER
+                              maxLines = 1
+                              ellipsize = TextUtils.TruncateAt.END
+                              setPadding(dp(2), dp(5), dp(2), 0)
+                          }
+                          cell.addView(circle)
+                          cell.addView(cap)
+                          cell.setOnClickListener {
+                              when (link) {
+                                  "ADD_NEW" -> showAddShortcutDialog()
+                                  "ACTION_DOWNLOADS" -> showDownloadsDialog()
+                                  "ACTION_VPN" -> showVpnControlDialog()
+                                  else -> openUrlInCurrentTab(link)
+                              }
+                          }
+                          cell.setOnLongClickListener {
+                              if (link !in listOf("ADD_NEW", "ACTION_DOWNLOADS", "ACTION_VPN")) {
+                                  AlertDialog.Builder(this@MainActivity)
+                                      .setTitle("حذف الاختصار")
+                                      .setMessage("هل تريد حذف $label من الصفحة الرئيسية؟")
+                                      .setPositiveButton("حذف") { _, _ ->
+                                          removeShortcut(label)
+                                          renderSpeedDialGrid()
+                                      }
+                                      .setNegativeButton("إلغاء", null)
+                                      .show()
+                              }
+                              true
+                          }
+                          row.addView(cell)
+                      }
+                      speedDialGrid.addView(row)
+                  }
+              }
+
+              private fun loadShortcuts(): List<Pair<String, String>> {
+                  val p = getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE)
+                  val raw = p.getString("shortcuts_json", null)
+                  if (raw == null) {
+                      return listOf(
+                          "G Google" to "https://www.google.com",
+                          "▶ YouTube" to "https://m.youtube.com",
+                          "☁ التحميلات" to "ACTION_DOWNLOADS",
+                          "🛡 ProtonVPN" to "ACTION_VPN",
+                          "⚽ Kooora" to "https://m.kooora.com",
+                          "📚 Wikipedia" to "https://ar.m.wikipedia.org",
+                          "🔍 DuckDuckGo" to "https://duckduckgo.com"
+                      )
+                  }
+                  return runCatching {
+                      val arr = JSONArray(raw)
+                      (0 until arr.length()).map {
+                          val o = arr.getJSONObject(it)
+                          o.getString("t") to o.getString("u")
+                      }
+                  }.getOrDefault(emptyList())
+              }
+
+              private fun saveShortcuts(list: List<Pair<String, String>>) {
+                  val arr = JSONArray()
+                  list.forEach { (t, u) -> arr.put(JSONObject().put("t", t).put("u", u)) }
+                  getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE).edit()
+                      .putString("shortcuts_json", arr.toString()).apply()
+              }
+
+              private fun removeShortcut(title: String) {
+                  saveShortcuts(loadShortcuts().filterNot { it.first == title })
+              }
+
+              private fun showAddShortcutDialog() {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(18), dp(14), dp(18), dp(6))
+                  }
+                  val nameEt = EditText(this).apply { hint = "اسم الموقع (مثلاً: فيسبوك)" }
+                  val linkEt = EditText(this).apply { hint = "الرابط (مثلاً: https://m.facebook.com)" }
+                  box.addView(nameEt)
+                  box.addView(linkEt)
+                  AlertDialog.Builder(this)
+                      .setTitle("إضافة اختصار جديد")
+                      .setView(box)
+                      .setPositiveButton("إضافة") { _, _ ->
+                          val n = nameEt.text?.toString()?.trim().orEmpty()
+                          var u = linkEt.text?.toString()?.trim().orEmpty()
+                          if (n.isNotBlank() && u.isNotBlank()) {
+                              if (!u.startsWith("http")) u = "https://$u"
+                              val cur = loadShortcuts().toMutableList()
+                              cur.add("🌐 $n" to u)
+                              saveShortcuts(cur)
+                              renderSpeedDialGrid()
+                          }
+                      }
+                      .setNegativeButton("إلغاء", null)
+                      .show()
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              private fun createNewTab(incognito: Boolean, initialUrl: String?) {
+                  val wv = WebView(this).apply {
+                      layoutParams = FrameLayout.LayoutParams(-1, -1)
+                      setBackgroundColor(Color.parseColor("#0B0F17"))
+                      settings.apply {
+                          javaScriptEnabled = true
+                          domStorageEnabled = !incognito
+                          databaseEnabled = !incognito
+                          useWideViewPort = true
+                          loadWithOverviewMode = true
+                          setSupportZoom(true)
+                          builtInZoomControls = true
+                          displayZoomControls = false
+                          mediaPlaybackRequiresUserGesture = false
+                          mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                          userAgentString = CHROME_UA
+                      }
+                  }
+                  CookieManager.getInstance().setAcceptCookie(!incognito)
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !incognito)
+
+                  val tab = BrowserTab(
+                      title = if (incognito) "تصفح خفي 🕵️" else "الصفحة الرئيسية",
+                      url = initialUrl.orEmpty(),
+                      isHome = initialUrl.isNullOrBlank(),
+                      isIncognito = incognito,
+                      webView = wv
+                  )
+
+                  wv.setDownloadListener { url, ua, disp, mime, _ ->
+                      val cleanMime = mime.orEmpty().ifBlank { "application/octet-stream" }
+                      val fn = URLUtil.guessFileName(url, disp, cleanMime)
+                      DownloadEngine.enqueue(this, fn, url, ua, cleanMime)
+                      Toast.makeText(this, "📥 بدأ التحميل: $fn", Toast.LENGTH_SHORT).show()
+                  }
+
+                  wv.webChromeClient = object : WebChromeClient() {
+                      override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                          if (view === activeTab().webView && !activeTab().isHome) {
+                              progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                              progressBar.progress = newProgress
+                          }
+                      }
+
+                      override fun onReceivedTitle(view: WebView?, title: String?) {
+                          if (!title.isNullOrBlank()) tab.title = title
+                      }
+
+                      override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                          if (customView != null) {
+                              callback?.onCustomViewHidden()
+                              return
+                          }
+                          customView = view
+                          customCallback = callback
+                          fullscreenLayer.addView(view, FrameLayout.LayoutParams(-1, -1))
+                          fullscreenLayer.visibility = View.VISIBLE
+                      }
+
+                      override fun onHideCustomView() {
+                          customView?.let { fullscreenLayer.removeView(it) }
+                          customView = null
+                          customCallback?.onCustomViewHidden()
+                          customCallback = null
+                          fullscreenLayer.visibility = View.GONE
+                      }
+                  }
+
+                  wv.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                          val u = request?.url?.toString().orEmpty()
+                          val ul = u.lowercase()
+                          if (adBlockEnabled && isAdDomain(ul)) return true
+                          UnblockVpnEngine.rewriteSearchSafeOff(u)?.let { rewritten ->
+                              view?.post { view.loadUrl(rewritten) }
+                              return true
+                          }
+                          return false
+                      }
+
+                      override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                          val u = request?.url?.toString().orEmpty()
+                          val ul = u.lowercase()
+                          if (adBlockEnabled && isAdDomain(ul)) {
+                              return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                          }
+                          detectSniffableMedia(u)
+                          return super.shouldInterceptRequest(view, request)
+                      }
+
+                      override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                          super.onPageStarted(view, url, favicon)
+                          if (!url.isNullOrBlank() && url.startsWith("http")) {
+                              tab.url = url
+                              if (tab === activeTab()) urlEt.setText(url)
+                          }
+                      }
+
+                      override fun onPageFinished(view: WebView?, url: String?) {
+                          super.onPageFinished(view, url)
+                          val u = url.orEmpty()
+                          if (u.startsWith("http")) {
+                              tab.url = u
+                              if (tab === activeTab()) urlEt.setText(u)
+                              if (!tab.isIncognito) saveHistory(tab.title, u)
+                              if (u.lowercase().contains("youtube.com")) {
+                                  runOnUiThread {
+                                      snifferTitleTv.text = "▶️ YouTube: الفيديو جاهز للتحميل"
+                                      snifferBanner.visibility = View.VISIBLE
+                                  }
+                              }
+                          }
+                      }
+
+                      override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                          recreate()
+                          return true
+                      }
+                  }
+
+                  tabs.add(tab)
+                  selectTab(tabs.lastIndex)
+                  if (!initialUrl.isNullOrBlank()) {
+                      openUrlInCurrentTab(initialUrl)
+                  }
+              }
+
+              private fun selectTab(index: Int) {
+                  currentTabIdx = index.coerceIn(0, tabs.lastIndex)
+                  val tab = activeTab()
+                  webContainer.removeAllViews()
+                  webContainer.addView(tab.webView)
+                  tabsBadgeTv.text = tabs.size.toString()
+                  if (tab.isHome) {
+                      homeView.visibility = View.VISIBLE
+                      swipeRefresh.visibility = View.GONE
+                      urlEt.setText("")
+                      snifferBanner.visibility = View.GONE
+                  } else {
+                      homeView.visibility = View.GONE
+                      swipeRefresh.visibility = View.VISIBLE
+                      urlEt.setText(tab.url)
+                  }
+              }
+
+              private fun switchToHome(tab: BrowserTab) {
+                  tab.isHome = true
+                  tab.webView.stopLoading()
+                  tab.webView.loadUrl("about:blank")
+                  tab.url = ""
+                  tab.title = if (tab.isIncognito) "تصفح خفي 🕵️" else "الصفحة الرئيسية"
+                  selectTab(currentTabIdx)
+              }
+
+              private fun navigateUserInput(raw: String) {
+                  val q = raw.trim()
+                  if (q.isBlank()) return
+                  val target = when {
+                      q.startsWith("http://") || q.startsWith("https://") -> q
+                      q.contains(".") && !q.contains(" ") -> "https://$q"
+                      else -> {
+                          val safe = if (UnblockVpnEngine.isLocalUnblockEnabled) "&safe=off" else ""
+                          "https://www.google.com/search?q=${URLEncoder.encode(q, "UTF-8")}$safe"
+                      }
+                  }
+                  openUrlInCurrentTab(target)
+              }
+
+              private fun openUrlInCurrentTab(url: String) {
+                  val tab = activeTab()
+                  tab.isHome = false
+                  tab.url = url
+                  sniffedList.clear()
+                  snifferBanner.visibility = View.GONE
+                  homeView.visibility = View.GONE
+                  swipeRefresh.visibility = View.VISIBLE
+                  urlEt.setText(url)
+                  tab.webView.loadUrl(url)
+              }
+
+              private fun isAdDomain(ul: String): Boolean {
+                  val ads = listOf(
+                      "doubleclick.net", "googlesyndication.com", "google-analytics.com",
+                      "popads.net", "popcash.net", "propellerads.com", "adsterra.com",
+                      "monetag.com", "exoclick.com", "clickadu.com", "hilltopads.net",
+                      "highperformanceformat.com", "topcreativeformat.com"
+                  )
+                  return ads.any { ul.contains(it) }
+              }
+
+              private fun detectSniffableMedia(rawUrl: String) {
+                  val ul = rawUrl.lowercase()
+                  if (ul.contains("googlevideo.com") || ul.contains("i.ytimg.com") || ul.contains("gstatic.com")) return
+                  val clean = ul.substringBefore('?').substringBefore('#')
+                  val isMedia = clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".webm") ||
+                      clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".mkv")
+                  if (!isMedia) return
+                  synchronized(sniffedList) {
+                      if (sniffedList.any { it.url == rawUrl }) return
+                      val fn = Uri.parse(rawUrl).lastPathSegment?.takeIf { it.isNotBlank() } ?: "media_${System.currentTimeMillis() % 10000}.mp4"
+                      val mime = if (clean.endsWith(".mp3") || clean.endsWith(".m4a")) "audio/mp4" else "video/mp4"
+                      sniffedList.add(0, SniffedMedia(rawUrl, fn, mime))
+                      if (sniffedList.size > 15) sniffedList.removeAt(sniffedList.lastIndex)
+                  }
+                  runOnUiThread {
+                      if (!activeTab().isHome) {
+                          snifferTitleTv.text = "☁️ 1DM+ Sniffer: تم التقاط (${sniffedList.size}) ملف وسائط"
+                          snifferBanner.visibility = View.VISIBLE
+                      }
+                  }
+              }
+
+              private fun handleDownloadAction() {
+                  val tab = activeTab()
+                  val ytId = YouTubeResolver.extractVideoId(tab.url)
+                  if (ytId != null) {
+                      showYouTubeQualityDialog(ytId, tab.title)
+                      return
+                  }
+                  val captured = synchronized(sniffedList) { sniffedList.toList() }
+                  if (captured.isNotEmpty()) {
+                      val labels = captured.map { "🎬 ${it.title}" }.toTypedArray()
+                      AlertDialog.Builder(this)
+                          .setTitle("☁️ صائد الوسائط 1DM+ (${captured.size})")
+                          .setItems(labels) { _, which ->
+                              val m = captured[which]
+                              DownloadEngine.enqueue(this, m.title, m.url, CHROME_UA, m.mime)
+                              Toast.makeText(this, "📥 بدأ التحميل: ${m.title}", Toast.LENGTH_SHORT).show()
+                          }
+                          .setPositiveButton("مدير التحميلات") { _, _ -> showDownloadsDialog() }
+                          .setNegativeButton("إغلاق", null)
+                          .show()
+                  } else {
+                      showDownloadsDialog()
+                  }
+              }
+
+              private fun showYouTubeQualityDialog(videoId: String, pageTitle: String) {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(18), dp(16), dp(18), dp(14))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#161D2C"))
+                          cornerRadius = dp(16).toFloat()
+                      }
+                  }
+                  val titleTv = TextView(this).apply {
+                      text = "▶️ تحميل فيديو يوتيوب"
+                      setTextColor(Color.WHITE)
+                      textSize = 17f
+                      setTypeface(null, Typeface.BOLD)
+                  }
+                  val nameEt = EditText(this).apply {
+                      setText(DownloadEngine.sanitizeName(pageTitle.replace("- YouTube", "").trim().ifBlank { "YouTube_$videoId" }))
+                      setTextColor(Color.WHITE)
+                      textSize = 13f
+                      setPadding(dp(10), dp(8), dp(10), dp(8))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#232D42"))
+                          cornerRadius = dp(8).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(10) }
+                  }
+                  val spinner = ProgressBar(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply { gravity = Gravity.CENTER_HORIZONTAL }
+                  }
+                  val radioGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+                  box.addView(titleTv)
+                  box.addView(nameEt)
+                  box.addView(spinner)
+                  box.addView(radioGroup)
+
+                  val dlg = AlertDialog.Builder(this).setView(ScrollView(this).apply { addView(box) }).create()
+                  dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+                  var streams: List<YouTubeResolver.StreamOption> = emptyList()
+                  val btnRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(0, dp(12), 0, 0)
+                  }
+                  val dlBtn = TextView(this).apply {
+                      text = "⬇ ابدأ التحميل"
+                      setTextColor(Color.WHITE)
+                      textSize = 13.5f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      isEnabled = false
+                      alpha = 0.5f
+                      setPadding(dp(10), dp(10), dp(10), dp(10))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#16A34A"))
+                          cornerRadius = dp(9).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1.3f).apply { marginEnd = dp(6) }
+                      setOnClickListener {
+                          val chosen = streams.getOrNull(radioGroup.checkedRadioButtonId) ?: return@setOnClickListener
+                          val cleanTitle = DownloadEngine.sanitizeName(nameEt.text?.toString().orEmpty())
+                          DownloadEngine.enqueue(
+                              ctx = this@MainActivity,
+                              fileName = "$cleanTitle (${chosen.quality}).${chosen.ext}",
+                              url = chosen.url,
+                              userAgent = chosen.userAgent,
+                              mimeType = chosen.mime,
+                              audioUrl = chosen.audioUrl,
+                              ytVideoId = videoId,
+                              ytQuality = chosen.quality,
+                              segments = 8
+                          )
+                          dlg.dismiss()
+                          Toast.makeText(this@MainActivity, "📥 بدأت إضافة الفيديو إلى مدير التحميلات", Toast.LENGTH_SHORT).show()
+                      }
+                  }
+                  val cancelBtn = TextView(this).apply {
+                      text = "إلغاء"
+                      setTextColor(Color.WHITE)
+                      textSize = 13.5f
+                      gravity = Gravity.CENTER
+                      setPadding(dp(10), dp(10), dp(10), dp(10))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#374151"))
+                          cornerRadius = dp(9).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 0.7f)
+                      setOnClickListener { dlg.dismiss() }
+                  }
+                  btnRow.addView(dlBtn)
+                  btnRow.addView(cancelBtn)
+                  box.addView(btnRow)
+                  dlg.show()
+
+                  ioPool.execute {
+                      val info = YouTubeResolver.resolve(videoId, pageTitle)
+                      runOnUiThread {
+                          if (!dlg.isShowing) return@runOnUiThread
+                          spinner.visibility = View.GONE
+                          if (info.title.isNotBlank()) nameEt.setText(DownloadEngine.sanitizeName(info.title))
+                          if (info.isLive) {
+                              radioGroup.addView(TextView(this@MainActivity).apply {
+                                  text = "هذا الفيديو بث مباشر ولا يمكن تحميله."
+                                  setTextColor(Color.parseColor("#F87171"))
+                              })
+                              return@runOnUiThread
+                          }
+                          streams = info.streams
+                          if (streams.isEmpty()) {
+                              radioGroup.addView(TextView(this@MainActivity).apply {
+                                  text = "تعذر استخراج روابط الفيديو، أعد المحاولة."
+                                  setTextColor(Color.parseColor("#FBBF24"))
+                              })
+                              return@runOnUiThread
+                          }
+                          streams.forEachIndexed { i, opt ->
+                              val rb = RadioButton(this@MainActivity).apply {
+                                  id = i
+                                  text = opt.label
+                                  setTextColor(Color.WHITE)
+                                  textSize = 13f
+                              }
+                              radioGroup.addView(rb)
+                              if (i == 0) rb.isChecked = true
+                          }
+                          dlBtn.isEnabled = true
+                          dlBtn.alpha = 1f
+                      }
+                  }
+              }
+
+              private fun showDownloadsDialog() {
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(16), dp(16), dp(16), dp(14))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#111622"))
+                          cornerRadius = dp(16).toFloat()
+                      }
+                  }
+
+                  val header = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  header.addView(TextView(this).apply {
+                      text = "☁️ مدير التحميلات (1DM+ Engine)"
+                      setTextColor(Color.WHITE)
+                      textSize = 16.5f
+                      setTypeface(null, Typeface.BOLD)
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  })
+                  val addUrlBtn = TextView(this).apply {
+                      text = "+ رابط"
+                      setTextColor(Color.WHITE)
+                      textSize = 12f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(dp(10), dp(6), dp(10), dp(6))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#2563EB"))
+                          cornerRadius = dp(8).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+                      setOnClickListener { showAddDirectLinkDialog() }
+                  }
+                  header.addView(addUrlBtn)
+                  root.addView(header)
+
+                  val folderTv = TextView(this).apply {
+                      text = "📁 مجلد الحفظ: ${DownloadEngine.getSaveLabel(this@MainActivity)}"
+                      setTextColor(Color.parseColor("#60A5FA"))
+                      textSize = 12f
+                      setPadding(0, dp(8), 0, dp(8))
+                      setOnClickListener {
+                          val opts = arrayOf("التنزيلات (Download/NovaBrowser)", "الفيديوهات (Movies/NovaBrowser)", "الصوتيات (Music/NovaBrowser)", "اختر مجلداً مخصصاً 📂")
+                          val p = getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE)
+                          AlertDialog.Builder(this@MainActivity).setTitle("اختر مكان الحفظ").setItems(opts) { _, w ->
+                              when (w) {
+                                  0 -> p.edit().putString("save_mode", "DOWNLOADS").apply()
+                                  1 -> p.edit().putString("save_mode", "MOVIES").apply()
+                                  2 -> p.edit().putString("save_mode", "MUSIC").apply()
+                                  3 -> {
+                                      pendingFolderCb = { text = "📁 مجلد الحفظ: $it" }
+                                      folderPicker.launch(null)
+                                  }
+                              }
+                              text = "📁 مجلد الحفظ: ${DownloadEngine.getSaveLabel(this@MainActivity)}"
+                          }.show()
+                      }
+                  }
+                  root.addView(folderTv)
+
+                  val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val scroll = ScrollView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(360))
+                      addView(listCol)
+                  }
+                  root.addView(scroll)
+
+                  val dlg = AlertDialog.Builder(this).setView(root).create()
+                  dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+                  fun renderItems() {
+                      listCol.removeAllViews()
+                      if (DownloadEngine.items.isEmpty()) {
+                          listCol.addView(TextView(this@MainActivity).apply {
+                              text = "لا توجد تحميلات حالياً.\nاضغط (+ رابط) بالأعلى أو تصفح يوتيوب والمواقع."
+                              setTextColor(Color.parseColor("#94A3B8"))
+                              gravity = Gravity.CENTER
+                              setPadding(0, dp(40), 0, dp(40))
+                          })
+                          return
+                      }
+                      for (item in DownloadEngine.items) {
+                          val card = LinearLayout(this@MainActivity).apply {
+                              orientation = LinearLayout.VERTICAL
+                              setPadding(dp(10), dp(9), dp(10), dp(9))
+                              background = GradientDrawable().apply {
+                                  setColor(Color.parseColor("#1B2336"))
+                                  cornerRadius = dp(10).toFloat()
+                              }
+                              layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+                          }
+                          card.addView(TextView(this@MainActivity).apply {
+                              text = item.fileName
+                              setTextColor(Color.WHITE)
+                              textSize = 13f
+                              setTypeface(null, Typeface.BOLD)
+                              maxLines = 2
+                              ellipsize = TextUtils.TruncateAt.END
+                          })
+                          val pb = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                              max = 100
+                              progress = when {
+                                  item.status == DownloadEngine.STATUS_COMPLETED -> 100
+                                  item.totalBytes > 0L -> ((item.downloadedBytes * 100L) / item.totalBytes).toInt().coerceIn(0, 100)
+                                  else -> 0
+                              }
+                              layoutParams = LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(6); bottomMargin = dp(4) }
+                          }
+                          card.addView(pb)
+
+                          val sz = if (item.totalBytes > 0L) "${DownloadEngine.fmtBytes(item.downloadedBytes)} / ${DownloadEngine.fmtBytes(item.totalBytes)}" else DownloadEngine.fmtBytes(item.downloadedBytes)
+                          val st = when (item.status) {
+                              DownloadEngine.STATUS_DOWNLOADING -> if (item.statusNote.isNotBlank()) item.statusNote else "⬇ ${DownloadEngine.fmtBytes(item.speedBps)}/ث • $sz"
+                              DownloadEngine.STATUS_QUEUED -> "⏳ في الانتظار..."
+                              DownloadEngine.STATUS_PAUSED -> "⏸ متوقف • $sz"
+                              DownloadEngine.STATUS_COMPLETED -> "✅ مكتمل • $sz"
+                              else -> "❌ فشل: ${item.errorMsg}"
+                          }
+                          card.addView(TextView(this@MainActivity).apply {
+                              text = st
+                              setTextColor(Color.parseColor("#CBD5E1"))
+                              textSize = 11.5f
+                          })
+
+                          val actRow = LinearLayout(this@MainActivity).apply {
+                              orientation = LinearLayout.HORIZONTAL
+                              setPadding(0, dp(6), 0, 0)
+                          }
+                          fun miniBtn(lbl: String, bg: String, click: () -> Unit): TextView = TextView(this@MainActivity).apply {
+                              text = lbl
+                              setTextColor(Color.WHITE)
+                              textSize = 11.5f
+                              gravity = Gravity.CENTER
+                              setPadding(dp(8), dp(6), dp(8), dp(6))
+                              background = GradientDrawable().apply {
+                                  setColor(Color.parseColor(bg))
+                                  cornerRadius = dp(7).toFloat()
+                              }
+                              layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+                              setOnClickListener { click() }
+                          }
+
+                          when (item.status) {
+                              DownloadEngine.STATUS_DOWNLOADING, DownloadEngine.STATUS_QUEUED ->
+                                  actRow.addView(miniBtn("⏸ إيقاف", "#9A3412") { DownloadEngine.pause(item); renderItems() })
+                              DownloadEngine.STATUS_COMPLETED ->
+                                  actRow.addView(miniBtn("▶ فتح", "#15803D") {
+                                      runCatching {
+                                          startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                              setDataAndType(Uri.parse(item.completedUri), item.mimeType)
+                                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                          })
+                                      }.onFailure {
+                                          Toast.makeText(this@MainActivity, "محفوظ في ${item.saveLabel}", Toast.LENGTH_SHORT).show()
+                                      }
+                                  })
+                              else ->
+                                  actRow.addView(miniBtn("▶ استئناف", "#15803D") { DownloadEngine.resume(item); renderItems() })
+                          }
+                          actRow.addView(miniBtn("🗑 حذف", "#7F1D1D") { DownloadEngine.remove(item); renderItems() })
+                          card.addView(actRow)
+                          listCol.addView(card)
+                      }
+                  }
+
+                  val ticker = object : Runnable {
+                      override fun run() {
+                          if (!dlg.isShowing) return
+                          renderItems()
+                          uiHandler.postDelayed(this, 800L)
+                      }
+                  }
+                  dlg.setOnDismissListener { uiHandler.removeCallbacks(ticker) }
+                  dlg.show()
+                  renderItems()
+                  uiHandler.postDelayed(ticker, 800L)
+              }
+
+              private fun showAddDirectLinkDialog() {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(18), dp(14), dp(18), dp(6))
+                  }
+                  val linkEt = EditText(this).apply { hint = "الصق رابط التحميل المباشر (https://...)" }
+                  val nameEt = EditText(this).apply { hint = "اسم الملف (اختياري)" }
+                  box.addView(linkEt)
+                  box.addView(nameEt)
+                  AlertDialog.Builder(this)
+                      .setTitle("➕ إضافة رابط تحميل")
+                      .setView(box)
+                      .setPositiveButton("ابدأ التحميل") { _, _ ->
+                          val u = linkEt.text?.toString()?.trim().orEmpty()
+                          if (u.startsWith("http")) {
+                              val fn = nameEt.text?.toString()?.trim().orEmpty().ifBlank {
+                                  URLUtil.guessFileName(u, null, null)
+                              }
+                              DownloadEngine.enqueue(this@MainActivity, fn, u)
+                          } else {
+                              Toast.makeText(this@MainActivity, "أدخل رابطاً صحيحاً يبدأ بـ http", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                      .setNegativeButton("إلغاء", null)
+                      .show()
+              }
+
+              private fun showVpnControlDialog() {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(18), dp(16), dp(18), dp(14))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#131926"))
+                          cornerRadius = dp(16).toFloat()
+                      }
+                  }
+                  box.addView(TextView(this).apply {
+                      text = "🛡️ Proton VPN & Unblock Core"
+                      setTextColor(Color.parseColor("#2DD4BF"))
+                      textSize = 17f
+                      setTypeface(null, Typeface.BOLD)
+                  })
+                  box.addView(TextView(this).apply {
+                      text = "يوفر لك وضعين للحماية وفك الحجب:\n1) تجاوز الحجب المحلي السريع (DoH + تجزئة SNI) داخل المتصفح.\n2) الربط المباشر مع تطبيق Proton VPN لتشفير كامل الجهاز."
+                      setTextColor(Color.parseColor("#CBD5E1"))
+                      textSize = 12.5f
+                      setPadding(0, dp(6), 0, dp(12))
+                  })
+
+                  val proxyEt = EditText(this).apply {
+                      hint = "بروكسي مخصص اختياري (مثل: 127.0.0.1:9050)"
+                      setText(UnblockVpnEngine.getUpstreamProxy(this@MainActivity))
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.GRAY)
+                      textSize = 12.5f
+                      setPadding(dp(10), dp(8), dp(10), dp(8))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1E293B"))
+                          cornerRadius = dp(8).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+                  }
+                  box.addView(proxyEt)
+
+                  val diagTv = TextView(this).apply {
+                      text = "الحالة الحالية: ${if (UnblockVpnEngine.isLocalUnblockEnabled) "🟢 الحماية مفعّلة" else "⚪ متوقفة"}"
+                      setTextColor(Color.parseColor("#60A5FA"))
+                      textSize = 12.5f
+                      setPadding(0, 0, 0, dp(12))
+                  }
+                  box.addView(diagTv)
+
+                  val dlg = AlertDialog.Builder(this).setView(box).create()
+                  dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+                  fun actionBtn(lbl: String, bg: String, click: () -> Unit): TextView = TextView(this).apply {
+                      text = lbl
+                      setTextColor(Color.WHITE)
+                      textSize = 13f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      setPadding(dp(10), dp(11), dp(10), dp(11))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor(bg))
+                          cornerRadius = dp(10).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+                      setOnClickListener { click() }
+                  }
+
+                  box.addView(actionBtn(if (UnblockVpnEngine.isLocalUnblockEnabled) "🔴 إيقاف الحماية المحلية" else "🟢 تفعيل الحماية وفك الحجب", "#7C3AED") {
+                      UnblockVpnEngine.setUpstreamProxy(this@MainActivity, proxyEt.text?.toString().orEmpty())
+                      val next = !UnblockVpnEngine.isLocalUnblockEnabled
+                      UnblockVpnEngine.setEnabled(this@MainActivity, next) { active ->
+                          syncVpnUi(active)
+                          if (active && !activeTab().isHome) activeTab().webView.reload()
+                      }
+                      dlg.dismiss()
+                  })
+
+                  box.addView(actionBtn("🚀 فتح تطبيق Proton VPN الرسمي", "#1D4ED8") {
+                      dlg.dismiss()
+                      if (!UnblockVpnEngine.openOfficialProtonVpn(this@MainActivity)) {
+                          Toast.makeText(this@MainActivity, "فتح إعدادات VPN في الهاتف", Toast.LENGTH_SHORT).show()
+                      }
+                  })
+
+                  box.addView(actionBtn("📡 اختبار سرعة وفك الحجب (1.1.1.1)", "#1E293B") {
+                      diagTv.text = "جاري فحص الاتصال المشفر..."
+                      ioPool.execute {
+                          val r = UnblockVpnEngine.testConnection("www.google.com", UnblockVpnEngine.getFragSize(this@MainActivity))
+                          runOnUiThread { diagTv.text = r }
+                      }
+                  })
+
+                  dlg.show()
+              }
+
+              private fun syncVpnUi(active: Boolean) {
+                  if (vpnCardSwitch.isChecked != active) vpnCardSwitch.isChecked = active
+                  homeVpnBadge.text = if (active) "🛡️ VPN: مفعّل" else "🛡️ VPN: متوقف"
+                  homeVpnBadge.setTextColor(Color.parseColor(if (active) "#2DD4BF" else "#94A3B8"))
+                  vpnCardSubTv.text = if (active) {
+                      "متصل • DoH + تجزئة SNI نشطة + البحث الآمن متوقف"
+                  } else {
+                      "اضغط للتفعيل: تجاوز الحجب DoH + تجزئة SNI + إيقاف البحث الآمن"
+                  }
+                  navVpnTv.text = if (active) "🟢\nVPN نشط" else "🛡️\nProton VPN"
+              }
+
+              private fun showTabsDialog() {
+                  val labels = tabs.mapIndexed { idx, t ->
+                      val mark = if (idx == currentTabIdx) "✓ " else ""
+                      val inc = if (t.isIncognito) "🕵️ " else ""
+                      "$mark$inc${t.title.take(35)}"
+                  }.toTypedArray()
+
+                  AlertDialog.Builder(this)
+                      .setTitle("📑 التبويبات المفتوحة (${tabs.size})")
+                      .setItems(labels) { _, which ->
+                          selectTab(which)
+                      }
+                      .setPositiveButton("+ تبويب جديد") { _, _ ->
+                          createNewTab(incognito = false, initialUrl = null)
+                      }
+                      .setNeutralButton("+ تصفح خفي 🕵️") { _, _ ->
+                          createNewTab(incognito = true, initialUrl = null)
+                      }
+                      .setNegativeButton("إغلاق الحالي") { _, _ ->
+                          if (tabs.size > 1) {
+                              val old = tabs.removeAt(currentTabIdx)
+                              old.webView.destroy()
+                              selectTab((currentTabIdx - 1).coerceAtLeast(0))
+                          } else {
+                              switchToHome(activeTab())
+                          }
+                      }
+                      .show()
+              }
+
+              private fun showBrowserMenu() {
+                  val tab = activeTab()
+                  val items = arrayOf(
+                      "➕ تبويب جديد",
+                      "🕵️ تبويب تصفح خفي",
+                      "⭐ إضافة للمفضلة",
+                      "📚 عرض المفضلة",
+                      "🕒 سجل التصفح",
+                      if (tab.desktopMode) "✅ وضع سطح المكتب (مفعّل)" else "🖥️ وضع سطح المكتب",
+                      if (adBlockEnabled) "✅ مانع الإعلانات (مفعّل)" else "🚫 مانع الإعلانات",
+                      "📋 نسخ الرابط الحالي"
+                  )
+                  AlertDialog.Builder(this)
+                      .setTitle("NovaBrowser — القائمة")
+                      .setItems(items) { _, which ->
+                          when (which) {
+                              0 -> createNewTab(false, null)
+                              1 -> createNewTab(true, null)
+                              2 -> {
+                                  if (!tab.isHome && tab.url.startsWith("http")) {
+                                      saveBookmark(tab.title, tab.url)
+                                      Toast.makeText(this@MainActivity, "⭐ تمت الإضافة إلى المفضلة", Toast.LENGTH_SHORT).show()
+                                  }
+                              }
+                              3 -> showBookmarksDialog()
+                              4 -> showHistoryDialog()
+                              5 -> {
+                                  tab.desktopMode = !tab.desktopMode
+                                  tab.webView.settings.userAgentString = if (tab.desktopMode) DESKTOP_UA else CHROME_UA
+                                  if (!tab.isHome) tab.webView.reload()
+                              }
+                              6 -> {
+                                  adBlockEnabled = !adBlockEnabled
+                                  Toast.makeText(this@MainActivity, if (adBlockEnabled) "تم تفعيل مانع الإعلانات" else "تم إيقاف مانع الإعلانات", Toast.LENGTH_SHORT).show()
+                              }
+                              7 -> {
+                                  if (tab.url.isNotBlank()) {
+                                      val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                      cm.setPrimaryClip(ClipData.newPlainText("url", tab.url))
+                                      Toast.makeText(this@MainActivity, "تم نسخ الرابط", Toast.LENGTH_SHORT).show()
+                                  }
+                              }
+                          }
+                      }
+                      .show()
+              }
+
+              private fun saveBookmark(title: String, url: String) {
+                  val p = getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE)
+                  val arr = JSONArray(p.getString("bookmarks_json", "[]"))
+                  arr.put(JSONObject().put("t", title).put("u", url))
+                  p.edit().putString("bookmarks_json", arr.toString()).apply()
+              }
+
+              private fun showBookmarksDialog() {
+                  val arr = JSONArray(getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE).getString("bookmarks_json", "[]"))
+                  if (arr.length() == 0) {
+                      Toast.makeText(this, "المفضلة فارغة", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  val list = (0 until arr.length()).map { arr.getJSONObject(it).let { o -> o.getString("t") to o.getString("u") } }
+                  AlertDialog.Builder(this)
+                      .setTitle("⭐ المفضلة")
+                      .setItems(list.map { it.first }.toTypedArray()) { _, i -> openUrlInCurrentTab(list[i].second) }
+                      .setNegativeButton("إغلاق", null)
+                      .show()
+              }
+
+              private fun saveHistory(title: String, url: String) {
+                  val p = getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE)
+                  val arr = JSONArray(p.getString("history_json", "[]"))
+                  arr.put(JSONObject().put("t", title).put("u", url))
+                  p.edit().putString("history_json", arr.toString()).apply()
+              }
+
+              private fun showHistoryDialog() {
+                  val arr = JSONArray(getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE).getString("history_json", "[]"))
+                  if (arr.length() == 0) {
+                      Toast.makeText(this, "سجل التصفح فارغ", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  val list = (arr.length() - 1 downTo maxOf(0, arr.length() - 30)).map {
+                      arr.getJSONObject(it).let { o -> o.getString("t") to o.getString("u") }
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle("🕒 سجل التصفح")
+                      .setItems(list.map { "${it.first}\n${it.second}" }.toTypedArray()) { _, i -> openUrlInCurrentTab(list[i].second) }
+                      .setPositiveButton("مسح السجل") { _, _ ->
+                          getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE).edit().remove("history_json").apply()
+                      }
+                      .setNegativeButton("إغلاق", null)
+                      .show()
+              }
+
+              private fun startLiveUiTicker() {
+                  val r = object : Runnable {
+                      override fun run() {
+                          val activeList = DownloadEngine.items.filter {
+                              it.status == DownloadEngine.STATUS_DOWNLOADING || it.status == DownloadEngine.STATUS_QUEUED
+                          }
+                          navDownloadsTv.text = if (activeList.isNotEmpty()) "☁️ (${activeList.size})\nالتحميلات" else "☁️\nالتحميلات"
+                          val running = activeList.firstOrNull { it.status == DownloadEngine.STATUS_DOWNLOADING }
+                          if (running != null) {
+                              miniDownloadBar.visibility = View.VISIBLE
+                              val pct = if (running.totalBytes > 0L) ((running.downloadedBytes * 100L) / running.totalBytes).toInt().coerceIn(0, 100) else 0
+                              miniDlProgress.progress = pct
+                              miniDlTitleTv.text = "⬇ ${running.fileName} • ${DownloadEngine.fmtBytes(running.speedBps)}/ث ($pct%)"
+                              miniDlToggleBtn.setOnClickListener { DownloadEngine.pause(running) }
+                          } else {
+                              miniDownloadBar.visibility = View.GONE
+                          }
+                          uiHandler.postDelayed(this, 800L)
+                      }
+                  }
+                  uiHandler.postDelayed(r, 800L)
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+          }
+          EOF
+
+      - name: Build Release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload NovaBrowser APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaBrowser_v1.0_APK
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 14

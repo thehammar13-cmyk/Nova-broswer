@@ -1,4 +1,4 @@
-name: Build NovaBrowser v2.2 APK
+name: Build NovaBrowser v2.3 APK
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Generate NovaBrowser v2.2 Project Files
+      - name: Generate NovaBrowser v2.3 Project Files
         run: |
           mkdir -p app/src/main/java/com/novabrowser/app
           mkdir -p app/src/main/res/values
@@ -88,8 +88,8 @@ jobs:
                   applicationId = "com.novabrowser.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 4
-                  versionName = "2.2"
+                  versionCode = 5
+                  versionName = "2.3"
               }
 
               signingConfigs {
@@ -613,13 +613,58 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/YouTubeResolver.kt
           package com.novabrowser.app
 
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.LruCache
           import android.webkit.CookieManager
+          import android.widget.ImageView
           import org.json.JSONObject
           import java.net.HttpURLConnection
           import java.net.URL
           import java.util.Locale
           import java.util.concurrent.ConcurrentHashMap
+          import java.util.concurrent.CountDownLatch
           import java.util.concurrent.Executors
+          import java.util.concurrent.TimeUnit
+          import java.util.concurrent.atomic.AtomicReference
+
+          object ThumbnailLoader {
+              private val memCache = object : LruCache<String, Bitmap>(64) {}
+              private val imgPool = Executors.newFixedThreadPool(4)
+              private val mainHandler = Handler(Looper.getMainLooper())
+
+              fun load(url: String?, target: ImageView) {
+                  val clean = url?.trim().orEmpty()
+                  target.tag = clean
+                  if (clean.isBlank()) return
+                  memCache.get(clean)?.let { bmp ->
+                      target.setImageBitmap(bmp)
+                      return
+                  }
+                  imgPool.execute {
+                      val bmp = runCatching {
+                          val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
+                              connectTimeout = 3000
+                              readTimeout = 3000
+                              setRequestProperty("User-Agent", MainActivity.CHROME_UA)
+                          }
+                          if (conn.responseCode in 200..299) {
+                              conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                          } else null
+                      }.getOrNull()
+                      if (bmp != null) {
+                          memCache.put(clean, bmp)
+                          mainHandler.post {
+                              if (target.tag == clean) {
+                                  target.setImageBitmap(bmp)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
 
           object YouTubeResolver {
               data class StreamOption(
@@ -637,6 +682,7 @@ jobs:
               data class VideoInfo(
                   val videoId: String,
                   val title: String,
+                  val thumbnailUrl: String,
                   val isLive: Boolean,
                   val streams: List<StreamOption>
               )
@@ -644,7 +690,10 @@ jobs:
               private data class CachedEntry(val info: VideoInfo, val timestamp: Long)
               private val cache = ConcurrentHashMap<String, CachedEntry>()
               private val inFlight = ConcurrentHashMap.newKeySet<String>()
-              private val prefetchPool = Executors.newCachedThreadPool()
+              private val prefetchPool = Executors.newFixedThreadPool(6)
+              private val racePool = Executors.newCachedThreadPool()
+
+              fun thumbUrlFor(videoId: String): String = "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
 
               fun extractVideoId(url: String?): String? {
                   if (url.isNullOrBlank()) return null
@@ -660,6 +709,10 @@ jobs:
                   return e.info
               }
 
+              fun invalidate(videoId: String) {
+                  cache.remove(videoId)
+              }
+
               fun prefetchAsync(videoId: String, fallbackTitle: String = "", onReady: ((VideoInfo) -> Unit)? = null) {
                   val existing = getCached(videoId)
                   if (existing != null && existing.streams.isNotEmpty()) {
@@ -669,7 +722,7 @@ jobs:
                   if (!inFlight.add(videoId)) return
                   prefetchPool.execute {
                       try {
-                          val info = resolve(videoId, fallbackTitle)
+                          val info = resolve(videoId, fallbackTitle, forceRefresh = false)
                           if (info.streams.isNotEmpty()) {
                               onReady?.invoke(info)
                           }
@@ -679,8 +732,12 @@ jobs:
                   }
               }
 
-              fun resolve(videoId: String, fallbackTitle: String = ""): VideoInfo {
-                  getCached(videoId)?.let { if (it.streams.isNotEmpty() || it.isLive) return it }
+              fun resolve(videoId: String, fallbackTitle: String = "", forceRefresh: Boolean = false): VideoInfo {
+                  if (!forceRefresh) {
+                      getCached(videoId)?.let { if (it.streams.isNotEmpty() || it.isLive) return it }
+                  } else {
+                      cache.remove(videoId)
+                  }
 
                   val clients = listOf(
                       Triple(
@@ -699,35 +756,50 @@ jobs:
                           ""
                       )
                   )
+
+                  val winner = AtomicReference<VideoInfo?>(null)
+                  val latch = CountDownLatch(clients.size)
                   for ((clientJson, ua, extra) in clients) {
-                      val info = runCatching {
-                          val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection).apply {
-                              requestMethod = "POST"
-                              doOutput = true
-                              connectTimeout = 3500
-                              readTimeout = 3500
-                              setRequestProperty("Content-Type", "application/json")
-                              setRequestProperty("Origin", "https://www.youtube.com")
-                              setRequestProperty("User-Agent", ua)
+                      racePool.execute {
+                          try {
+                              if (winner.get() != null) return@execute
+                              val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+                                  requestMethod = "POST"
+                                  doOutput = true
+                                  connectTimeout = 2800
+                                  readTimeout = 2800
+                                  setRequestProperty("Content-Type", "application/json")
+                                  setRequestProperty("Origin", "https://www.youtube.com")
+                                  setRequestProperty("User-Agent", ua)
+                              }
+                              conn.outputStream.use {
+                                  it.write("""{"context":{"client":$clientJson$extra},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""".toByteArray(Charsets.UTF_8))
+                              }
+                              if (conn.responseCode in 200..299) {
+                                  val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                  val parsed = parsePlayerJson(videoId, fallbackTitle, ua, JSONObject(body))
+                                  if (parsed != null && (parsed.streams.isNotEmpty() || parsed.isLive)) {
+                                      if (winner.compareAndSet(null, parsed)) {
+                                          while (latch.count > 0) latch.countDown()
+                                      }
+                                  }
+                              }
+                          } catch (_: Throwable) {
+                          } finally {
+                              latch.countDown()
                           }
-                          conn.outputStream.use {
-                              it.write("""{"context":{"client":$clientJson$extra},"videoId":"$videoId","contentCheckOk":true,"racyCheckOk":true}""".toByteArray(Charsets.UTF_8))
-                          }
-                          if (conn.responseCode in 200..299) {
-                              val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                              parsePlayerJson(videoId, fallbackTitle, ua, JSONObject(body))
-                          } else null
-                      }.getOrNull()
-                      if (info != null && (info.streams.isNotEmpty() || info.isLive)) {
-                          cache[videoId] = CachedEntry(info, System.currentTimeMillis())
-                          return info
                       }
+                  }
+                  runCatching { latch.await(3200L, TimeUnit.MILLISECONDS) }
+                  winner.get()?.let { fastInfo ->
+                      cache[videoId] = CachedEntry(fastInfo, System.currentTimeMillis())
+                      return fastInfo
                   }
 
                   val watchFallback = runCatching {
                       val conn = (URL("https://m.youtube.com/watch?v=$videoId").openConnection() as HttpURLConnection).apply {
-                          connectTimeout = 3500
-                          readTimeout = 3500
+                          connectTimeout = 3000
+                          readTimeout = 3000
                           setRequestProperty("User-Agent", MainActivity.CHROME_UA)
                           runCatching { CookieManager.getInstance().getCookie("https://m.youtube.com") }
                               .getOrNull()?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Cookie", it) }
@@ -749,7 +821,7 @@ jobs:
                       return watchFallback
                   }
 
-                  return VideoInfo(videoId, fallbackTitle, false, emptyList())
+                  return VideoInfo(videoId, fallbackTitle, thumbUrlFor(videoId), false, emptyList())
               }
 
               private fun extractJsonObject(src: String, start: Int): String? {
@@ -781,7 +853,7 @@ jobs:
                   val vd = root.optJSONObject("videoDetails")
                   val title = vd?.optString("title").orEmpty().ifBlank { fallbackTitle }
                   val isLive = vd?.optBoolean("isLive", false) == true
-                  if (isLive) return VideoInfo(videoId, title, true, emptyList())
+                  if (isLive) return VideoInfo(videoId, title, thumbUrlFor(videoId), true, emptyList())
 
                   val sd = root.optJSONObject("streamingData") ?: return null
                   val formats = sd.optJSONArray("formats")
@@ -876,7 +948,7 @@ jobs:
                       )
                   }
 
-                  return if (sortedStreams.isEmpty()) null else VideoInfo(videoId, title, false, sortedStreams)
+                  return if (sortedStreams.isEmpty()) null else VideoInfo(videoId, title, thumbUrlFor(videoId), false, sortedStreams)
               }
 
               private fun calcBytes(f: JSONObject): Long {
@@ -945,6 +1017,8 @@ jobs:
               const val PRIORITY_LOW = 0
               const val PRIORITY_NORMAL = 1
               const val PRIORITY_HIGH = 2
+
+              const val MAX_AUTO_RETRIES = 1000
 
               class RateLimiter(@Volatile var kbps: Int = 0) {
                   private var tokens = 65536.0
@@ -1017,6 +1091,7 @@ jobs:
 
               val items = CopyOnWriteArrayList<DownloadItem>()
               private val pool = Executors.newCachedThreadPool()
+              private val probePool = Executors.newFixedThreadPool(6)
               private val mainHandler = Handler(Looper.getMainLooper())
               @Volatile private var appCtx: Context? = null
               @Volatile private var initialized = false
@@ -1046,6 +1121,30 @@ jobs:
                       globalSpeedLimitKbps = p.getInt("global_speed_kbps", 0).coerceAtLeast(0)
                       globalLimiter.kbps = globalSpeedLimitKbps
                       loadQueue(ctx.applicationContext)
+                  }
+              }
+
+              fun probeFileSizeFast(url: String, onResult: (Long) -> Unit) {
+                  probePool.execute {
+                      val size = runCatching {
+                          val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                              requestMethod = "GET"
+                              instanceFollowRedirects = true
+                              connectTimeout = 2500
+                              readTimeout = 2500
+                              setRequestProperty("User-Agent", MainActivity.CHROME_UA)
+                              setRequestProperty("Range", "bytes=0-0")
+                          }
+                          val code = conn.responseCode
+                          val len = if (code == 206) {
+                              conn.getHeaderField("Content-Range").orEmpty().substringAfter('/', "").trim().toLongOrNull() ?: -1L
+                          } else if (code in 200..299) {
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) conn.contentLengthLong else conn.contentLength.toLong()
+                          } else -1L
+                          conn.disconnect()
+                          len
+                      }.getOrDefault(-1L)
+                      mainHandler.post { onResult(size) }
                   }
               }
 
@@ -1252,39 +1351,64 @@ jobs:
               }
 
               private fun runTask(ctx: Context, item: DownloadItem) {
+                  var attempt = 0
+                  var lastErr = "خطأ غير متوقع"
                   try {
-                      var attempt = 0
-                      while (attempt < 2 && !item.cancelFlag.get()) {
+                      while (attempt < MAX_AUTO_RETRIES && !item.cancelFlag.get()) {
                           attempt++
-                          val res = executeOnce(ctx, item)
-                          if (res == "OK" || res == "PAUSED") return
-                          if (item.ytVideoId.isNotBlank() && attempt == 1 && !item.cancelFlag.get()) {
-                              val info = YouTubeResolver.resolve(item.ytVideoId)
-                              val fresh = info.streams.firstOrNull { it.quality == item.ytQuality } ?: info.streams.firstOrNull()
-                              if (fresh != null) {
-                                  item.url = fresh.url
-                                  item.audioUrl = fresh.audioUrl
-                                  item.userAgent = fresh.userAgent
-                                  continue
+                          if (attempt > 1) {
+                              item.statusNote = "🔄 إعادة الاستئناف التلقائي ($attempt / $MAX_AUTO_RETRIES)..."
+                              if (item.ytVideoId.isNotBlank() && (lastErr.contains("403") || attempt % 3 == 2)) {
+                                  val info = YouTubeResolver.resolve(item.ytVideoId, forceRefresh = true)
+                                  val fresh = info.streams.firstOrNull { it.quality == item.ytQuality } ?: info.streams.firstOrNull()
+                                  if (fresh != null) {
+                                      item.url = fresh.url
+                                      item.audioUrl = fresh.audioUrl
+                                      item.userAgent = fresh.userAgent
+                                  }
                               }
+                              val waitMs = minOf(350L + (attempt % 5) * 200L, 1200L)
+                              var waited = 0L
+                              while (waited < waitMs && !item.cancelFlag.get()) {
+                                  try { Thread.sleep(100L) } catch (_: InterruptedException) { break }
+                                  waited += 100L
+                              }
+                              if (item.cancelFlag.get()) return
+                              item.statusNote = ""
                           }
+
+                          val res = try {
+                              executeOnce(ctx, item)
+                          } catch (t: Throwable) {
+                              t.message ?: "انقطاع الاتصال"
+                          }
+
+                          if (res == "OK" || res == "PAUSED" || item.cancelFlag.get()) return
+                          lastErr = res
+                          item.speedBps = 0L
+                          saveQueue()
+                      }
+
+                      if (!item.cancelFlag.get()) {
                           item.status = STATUS_FAILED
-                          item.errorMsg = res
+                          item.errorMsg = "$lastErr (بعد $attempt محاولة)"
                           item.speedBps = 0L
                           item.statusNote = ""
                           saveQueue()
-                          return
-                      }
-                  } catch (t: Throwable) {
-                      if (!item.cancelFlag.get()) {
-                          item.status = STATUS_FAILED
-                          item.errorMsg = t.message ?: "خطأ غير متوقع"
                       }
                   } finally {
                       item.speedBps = 0L
                       item.statusNote = ""
                       saveQueue()
                       scheduleNext()
+                  }
+              }
+
+              private fun applyYouTubeHeadersIfNeeded(conn: HttpURLConnection, url: String, ua: String) {
+                  conn.setRequestProperty("User-Agent", ua)
+                  if (url.contains("googlevideo.com")) {
+                      conn.setRequestProperty("Origin", "https://www.youtube.com")
+                      conn.setRequestProperty("Referer", "https://www.youtube.com/")
                   }
               }
 
@@ -1323,9 +1447,9 @@ jobs:
                   val probe = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
                       requestMethod = "GET"
                       instanceFollowRedirects = true
-                      connectTimeout = 10000
-                      readTimeout = 10000
-                      setRequestProperty("User-Agent", item.userAgent)
+                      connectTimeout = 9000
+                      readTimeout = 9000
+                      applyYouTubeHeadersIfNeeded(this, cleanUrl, item.userAgent)
                       setRequestProperty("Range", "bytes=0-0")
                   }
                   val code = try { probe.responseCode } catch (e: Exception) { return "فشل الاتصال: ${e.message}" }
@@ -1356,9 +1480,10 @@ jobs:
                       item.statusNote = "جاري تنزيل الصوت..."
                       val audFile = item.audioFile(ctx)
                       val cleanAud = item.audioUrl.replace(Regex("([?&])range=[^&]*&?"), "$1").trimEnd('&', '?')
-                      val audRes = downloadSingleStream(item, cleanAud, audFile, false, -1L)
+                      val audRes = downloadSingleStream(item, cleanAud, audFile, true, -1L)
                       if (audRes == "PAUSED") return "PAUSED"
-                      if (audRes == "OK" && audFile.exists() && audFile.length() > 1024L) {
+                      if (audRes != "OK") return "فشل الصوت: $audRes"
+                      if (audFile.exists() && audFile.length() > 1024L) {
                           item.statusNote = "جاري دمج الصوت والفيديو..."
                           val muxed = item.muxedFile(ctx)
                           if (muxMp4(partFile, audFile, muxed) && muxed.exists() && muxed.length() > 1024L) {
@@ -1518,7 +1643,7 @@ jobs:
                                       instanceFollowRedirects = true
                                       connectTimeout = 12000
                                       readTimeout = 20000
-                                      setRequestProperty("User-Agent", item.userAgent)
+                                      applyYouTubeHeadersIfNeeded(this, item.url, item.userAgent)
                                       setRequestProperty("Range", "bytes=$cur-$end")
                                   }
                                   val code = conn.responseCode
@@ -1559,20 +1684,23 @@ jobs:
                   saveMeta(metaFile, totalLen, segCount, starts, ends, curs)
                   item.downloadedBytes = done.get()
                   if (item.cancelFlag.get()) return "PAUSED"
-                  if (errRef.get() != null) return downloadSingleStream(item, item.url, partFile, true, totalLen)
+                  errRef.get()?.let { return it }
                   return "OK"
               }
 
               private fun downloadSingleStream(item: DownloadItem, targetUrl: String, outFile: File, canResume: Boolean, totalLen: Long): String {
                   var existing = if (canResume && outFile.exists() && (totalLen <= 0L || outFile.length() < totalLen)) outFile.length() else 0L
                   if (existing == 0L && outFile.exists()) outFile.delete()
+                  val isGoogleVideo = targetUrl.contains("googlevideo.com")
                   val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
                       requestMethod = "GET"
                       instanceFollowRedirects = true
                       connectTimeout = 12000
                       readTimeout = 20000
-                      setRequestProperty("User-Agent", item.userAgent)
-                      if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
+                      applyYouTubeHeadersIfNeeded(this, targetUrl, item.userAgent)
+                      if (existing > 0L || isGoogleVideo) {
+                          setRequestProperty("Range", "bytes=$existing-")
+                      }
                   }
                   val code = conn.responseCode
                   if (code !in 200..299 && code != 206) {
@@ -1835,6 +1963,7 @@ jobs:
           import android.webkit.WebViewClient
           import android.widget.EditText
           import android.widget.FrameLayout
+          import android.widget.ImageView
           import android.widget.LinearLayout
           import android.widget.ProgressBar
           import android.widget.RadioButton
@@ -1875,12 +2004,13 @@ jobs:
               data class SniffedMedia(
                   val url: String,
                   val title: String,
-                  val mime: String
+                  val mime: String,
+                  val thumbUrl: String = ""
               )
 
               inner class NovaJsBridge {
                   @JavascriptInterface
-                  fun onTouchElementCaptured(targetUrl: String?, title: String?) {
+                  fun onTouchElementCaptured(targetUrl: String?, title: String?, thumbUrl: String?) {
                       val cleanUrl = targetUrl?.trim().orEmpty()
                       runOnUiThread {
                           disableTouchSelectMode()
@@ -1891,7 +2021,7 @@ jobs:
                               } else {
                                   val guessed = title?.trim()?.takeIf { it.isNotBlank() && it.contains(".") }
                                       ?: URLUtil.guessFileName(cleanUrl, null, null)
-                                  showAddDirectLinkDialog(prefillUrl = cleanUrl, prefillName = guessed)
+                                  showAddDirectLinkDialog(prefillUrl = cleanUrl, prefillName = guessed, thumbUrl = thumbUrl.orEmpty())
                               }
                           } else if (cleanUrl.startsWith("blob:")) {
                               handleCurrentVideoDownloadOption()
@@ -2255,7 +2385,7 @@ jobs:
                           }
                           MotionEvent.ACTION_UP -> {
                               if (!isDragging) {
-                                  showFloatingDownloadOptionsPopup()
+                                  showFloatingDownloadTwoOptionsPopup()
                               }
                               true
                           }
@@ -2375,11 +2505,33 @@ jobs:
                   }
               }
 
-              private fun showFloatingDownloadOptionsPopup() {
+              private fun createRoundedThumbView(thumbUrl: String, widthDp: Int, heightDp: Int): ImageView {
+                  return ImageView(this).apply {
+                      scaleType = ImageView.ScaleType.CENTER_CROP
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#232A38"))
+                          cornerRadius = dp(7).toFloat()
+                      }
+                      clipToOutline = true
+                      layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(heightDp))
+                      setImageResource(android.R.drawable.ic_media_play)
+                      if (thumbUrl.isNotBlank()) {
+                          ThumbnailLoader.load(thumbUrl, this)
+                      }
+                  }
+              }
+
+              private fun showFloatingDownloadTwoOptionsPopup() {
+                  val tab = activeTab()
+                  val liveUrl = currentRealUrl()
+                  val ytId = YouTubeResolver.extractVideoId(liveUrl)
+                  val currentThumb = if (ytId != null) YouTubeResolver.thumbUrlFor(ytId) else ""
+                  val cleanCurrentTitle = tab.title.replace("- YouTube", "").trim().ifBlank { "الفيديو أو الصفحة الحالية" }
+
                   val sheet = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       layoutDirection = View.LAYOUT_DIRECTION_RTL
-                      setPadding(dp(16), dp(14), dp(16), dp(12))
+                      setPadding(dp(15), dp(14), dp(15), dp(12))
                       background = GradientDrawable().apply {
                           setColor(Color.parseColor("#141821"))
                           cornerRadius = dp(14).toFloat()
@@ -2387,83 +2539,123 @@ jobs:
                       }
                   }
 
-                  sheet.addView(TextView(this).apply {
+                  val topHdr = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(0, 0, 0, dp(10))
+                  }
+                  topHdr.addView(TextView(this).apply {
                       text = "خيارات التحميل"
                       setTextColor(Color.parseColor("#F1F5F9"))
-                      textSize = 14.5f
+                      textSize = 14f
                       setTypeface(null, Typeface.BOLD)
-                      gravity = Gravity.CENTER
-                      setPadding(0, 0, 0, dp(10))
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
                   })
+                  val closeX = TextView(this).apply {
+                      text = "✕"
+                      setTextColor(Color.parseColor("#94A3B8"))
+                      textSize = 15f
+                      setPadding(dp(8), dp(2), dp(8), dp(2))
+                  }
+                  topHdr.addView(closeX)
+                  sheet.addView(topHdr)
 
                   val dlg = AlertDialog.Builder(this).setView(sheet).create()
                   dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+                  closeX.setOnClickListener { dlg.dismiss() }
 
-                  fun makeOptionCard(title: String, subtitle: String, strokeColor: String, onClick: () -> Unit): LinearLayout {
-                      return LinearLayout(this).apply {
-                          orientation = LinearLayout.VERTICAL
-                          setPadding(dp(12), dp(10), dp(12), dp(10))
-                          background = GradientDrawable().apply {
-                              setColor(Color.parseColor("#1B202B"))
-                              cornerRadius = dp(10).toFloat()
-                              setStroke(dp(1), Color.parseColor(strokeColor))
-                          }
-                          layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-
-                          addView(TextView(this@MainActivity).apply {
-                              text = title
-                              setTextColor(Color.parseColor("#F1F5F9"))
-                              textSize = 13.5f
-                              setTypeface(null, Typeface.BOLD)
-                          })
-                          if (subtitle.isNotBlank()) {
-                              addView(TextView(this@MainActivity).apply {
-                                  text = subtitle
-                                  setTextColor(Color.parseColor("#94A3B8"))
-                                  textSize = 11f
-                                  setPadding(0, dp(2), 0, 0)
-                              })
-                          }
-                          setOnClickListener {
-                              dlg.dismiss()
-                              onClick()
-                          }
+                  val opt1Card = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(10), dp(10), dp(10), dp(10))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1B202B"))
+                          cornerRadius = dp(10).toFloat()
+                          setStroke(dp(1), Color.parseColor("#10B981"))
                       }
+                      layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) }
                   }
+                  val thumb1 = createRoundedThumbView(currentThumb, 74, 48).apply {
+                      (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
+                  }
+                  val txtCol1 = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  }
+                  txtCol1.addView(TextView(this).apply {
+                      text = "🎬 التحميل"
+                      setTextColor(Color.parseColor("#10B981"))
+                      textSize = 13.5f
+                      setTypeface(null, Typeface.BOLD)
+                  })
+                  txtCol1.addView(TextView(this).apply {
+                      text = cleanCurrentTitle
+                      setTextColor(Color.parseColor("#E2E8F0"))
+                      textSize = 11.5f
+                      maxLines = 1
+                      ellipsize = TextUtils.TruncateAt.END
+                      setPadding(0, dp(2), 0, 0)
+                  })
+                  opt1Card.addView(thumb1)
+                  opt1Card.addView(txtCol1)
+                  opt1Card.setOnClickListener {
+                      dlg.dismiss()
+                      handleCurrentVideoDownloadOption()
+                  }
+                  sheet.addView(opt1Card)
 
-                  sheet.addView(
-                      makeOptionCard(
-                          title = "1. 🎯 التحميل الذكي",
-                          subtitle = "عرض جميع الفيديوهات الموجودة في هذه الصفحة لاختيار وتحميل أي فيديو",
-                          strokeColor = "#10B981"
-                      ) {
-                          handleSmartDownloadOption()
+                  val opt2Card = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(dp(10), dp(10), dp(10), dp(10))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#1B202B"))
+                          cornerRadius = dp(10).toFloat()
+                          setStroke(dp(1), Color.parseColor("#F59E0B"))
                       }
-                  )
-
-                  sheet.addView(
-                      makeOptionCard(
-                          title = "2. 🎬 تحميل الفيديو",
-                          subtitle = "تحميل الفيديو الحالي بجميع الصيغ المتوفرة من الأقل جودة إلى الأعلى جودة",
-                          strokeColor = "#F59E0B"
-                      ) {
-                          handleCurrentVideoDownloadOption()
-                      }
-                  )
-
-                  sheet.addView(
-                      makeOptionCard(
-                          title = "3. ✖️ الإلغاء",
-                          subtitle = "",
-                          strokeColor = "#2A3140"
-                      ) {
-                      }
-                  )
+                      layoutParams = LinearLayout.LayoutParams(-1, -2)
+                  }
+                  val thumb2 = createRoundedThumbView(currentThumb, 74, 48).apply {
+                      (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
+                  }
+                  val txtCol2 = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  }
+                  txtCol2.addView(TextView(this).apply {
+                      text = "🎯 التحميل التفاعلي"
+                      setTextColor(Color.parseColor("#F59E0B"))
+                      textSize = 13.5f
+                      setTypeface(null, Typeface.BOLD)
+                  })
+                  txtCol2.addView(TextView(this).apply {
+                      text = "عرض الفيديوهات بالصورة المصغرة والاسم والحجم الفوري"
+                      setTextColor(Color.parseColor("#94A3B8"))
+                      textSize = 11f
+                      maxLines = 2
+                      setPadding(0, dp(2), 0, 0)
+                  })
+                  opt2Card.addView(thumb2)
+                  opt2Card.addView(txtCol2)
+                  opt2Card.setOnClickListener {
+                      dlg.dismiss()
+                      handleInteractiveSmartWindowOption()
+                  }
+                  sheet.addView(opt2Card)
 
                   dlg.show()
               }
 
-              private fun handleSmartDownloadOption() {
+              data class InteractiveMediaCardData(
+                  val kind: String,
+                  val title: String,
+                  val url: String,
+                  val thumbUrl: String,
+                  val ytId: String?,
+                  val mime: String
+              )
+
+              private fun handleInteractiveSmartWindowOption() {
                   val tab = activeTab()
                   if (tab.isHome) return
                   val pageUrl = currentRealUrl()
@@ -2472,13 +2664,13 @@ jobs:
                       (function() {
                           var items = [];
                           var seen = {};
-                          function pushItem(u, t, dur, kind) {
+                          function pushItem(u, t, th, kind) {
                               if (!u || !u.startsWith('http') || seen[u]) return;
                               seen[u] = true;
                               items.push({
                                   u: u,
-                                  t: (t || '').replace(/\s+/g, ' ').trim().slice(0, 75),
-                                  d: (dur || '').trim(),
+                                  t: (t || '').replace(/\s+/g, ' ').trim().slice(0, 90),
+                                  th: (th || '').trim(),
                                   k: kind
                               });
                           }
@@ -2493,52 +2685,73 @@ jobs:
                                   : 'https://m.youtube.com/watch?v=' + vid;
                               var card = a.closest('ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-rich-item-renderer, ytm-reel-item-renderer, ytd-video-renderer, ytd-compact-video-renderer') || a.parentElement;
                               var title = '';
-                              var dur = '';
                               if (card) {
                                   var h = card.querySelector('h3, h4, .media-item-headline, #video-title');
                                   if (h) title = h.innerText || h.textContent || '';
-                                  var badge = card.querySelector('ytm-thumbnail-overlay-time-status-renderer, .badge-shape-wiz__text, span.ytm-badge-and-byline-item-byline');
-                                  if (badge) dur = badge.innerText || '';
                               }
                               if (!title) title = a.getAttribute('aria-label') || a.innerText || '';
                               if (title && title.length > 1) {
-                                  pushItem(cleanYt, title, dur, '▶️ يوتيوب');
+                                  pushItem(cleanYt, title, 'https://i.ytimg.com/vi/' + vid + '/mqdefault.jpg', '▶️ يوتيوب');
                               }
                           });
 
+                          var pagePoster = '';
+                          var ogImg = document.querySelector('meta[property="og:image"]');
+                          if (ogImg) pagePoster = ogImg.content || '';
+
                           document.querySelectorAll('video').forEach(function(v) {
-                              pushItem(v.currentSrc || v.src, document.title, '', '🎬 فيديو');
+                              var p = v.poster || pagePoster;
+                              pushItem(v.currentSrc || v.src, document.title, p, '🎬 فيديو');
                           });
                           document.querySelectorAll('video source, source').forEach(function(s) {
-                              pushItem(s.src, document.title, '', '🎬 فيديو');
+                              pushItem(s.src, document.title, pagePoster, '🎬 فيديو');
                           });
 
                           document.querySelectorAll('a[href]').forEach(function(a) {
                               var h = a.href;
                               var low = h.toLowerCase().split('?')[0];
                               if (/\.(mp4|mkv|webm|mp3|m4a|pdf|zip|rar|apk)$/.test(low)) {
-                                  pushItem(h, a.innerText || a.title || h, '', '📥 ملف');
+                                  var img = a.querySelector('img');
+                                  var th = img ? (img.src || '') : pagePoster;
+                                  pushItem(h, a.innerText || a.title || h, th, '📥 ملف');
                               }
                           });
 
-                          return JSON.stringify(items.slice(0, 35));
+                          return JSON.stringify(items.slice(0, 30));
                       })();
                   """.trimIndent()
 
                   tab.webView.evaluateJavascript(smartScanJs) { raw ->
-                      data class PageVideoChoice(val kind: String, val title: String, val duration: String, val url: String, val mime: String)
-                      val foundList = mutableListOf<PageVideoChoice>()
+                      val foundList = mutableListOf<InteractiveMediaCardData>()
 
                       val activeYtId = YouTubeResolver.extractVideoId(pageUrl)
                       if (activeYtId != null) {
-                          val cleanTitle = tab.title.replace("- YouTube", "").trim().ifBlank { "الفيديو الحالي ($activeYtId)" }
-                          foundList.add(PageVideoChoice("▶️ قيد التشغيل", cleanTitle, "", "https://m.youtube.com/watch?v=$activeYtId", "video/mp4"))
+                          val exactTitle = tab.title.replace("- YouTube", "").trim().ifBlank { "الفيديو الحالي ($activeYtId)" }
+                          foundList.add(
+                              InteractiveMediaCardData(
+                                  kind = "▶️ قيد التشغيل",
+                                  title = exactTitle,
+                                  url = "https://m.youtube.com/watch?v=$activeYtId",
+                                  thumbUrl = YouTubeResolver.thumbUrlFor(activeYtId),
+                                  ytId = activeYtId,
+                                  mime = "video/mp4"
+                              )
+                          )
                       }
 
                       synchronized(sniffedList) {
                           for (m in sniffedList) {
                               if (foundList.none { it.url == m.url }) {
-                                  foundList.add(PageVideoChoice("🎬 بث مباشر", m.title, "", m.url, m.mime))
+                                  foundList.add(
+                                      InteractiveMediaCardData(
+                                          kind = "🎬 بث مباشر",
+                                          title = m.title,
+                                          url = m.url,
+                                          thumbUrl = m.thumbUrl,
+                                          ytId = null,
+                                          mime = m.mime
+                                      )
+                                  )
                               }
                           }
                       }
@@ -2550,14 +2763,15 @@ jobs:
                               val o = arr.getJSONObject(i)
                               val u = o.getString("u")
                               val ytId = YouTubeResolver.extractVideoId(u)
-                              val alreadyHasYt = ytId != null && foundList.any { YouTubeResolver.extractVideoId(it.url) == ytId }
+                              val alreadyHasYt = ytId != null && foundList.any { it.ytId == ytId }
                               if (!alreadyHasYt && foundList.none { it.url == u }) {
                                   foundList.add(
-                                      PageVideoChoice(
+                                      InteractiveMediaCardData(
                                           kind = o.getString("k"),
                                           title = o.getString("t").ifBlank { URLUtil.guessFileName(u, null, null) },
-                                          duration = o.getString("d"),
                                           url = u,
+                                          thumbUrl = if (ytId != null) YouTubeResolver.thumbUrlFor(ytId) else o.getString("th"),
+                                          ytId = ytId,
                                           mime = "video/mp4"
                                       )
                                   )
@@ -2565,11 +2779,11 @@ jobs:
                           }
                       }
 
-                      showSmartVideoListDialog(foundList.map { Triple(it.kind, if (it.duration.isNotBlank()) "${it.title} (${it.duration})" else it.title, it.url) })
+                      showInteractiveCaptureWindow(foundList)
                   }
               }
 
-              private fun showSmartVideoListDialog(videos: List<Triple<String, String, String>>) {
+              private fun showInteractiveCaptureWindow(items: List<InteractiveMediaCardData>) {
                   val sheet = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       layoutDirection = View.LAYOUT_DIRECTION_RTL
@@ -2584,11 +2798,11 @@ jobs:
                   val header = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
-                      setPadding(0, 0, 0, dp(8))
+                      setPadding(0, 0, 0, dp(6))
                   }
                   header.addView(TextView(this).apply {
-                      text = "🎯 التحميل الذكي (${videos.size})"
-                      setTextColor(Color.parseColor("#10B981"))
+                      text = "🎯 التحميل التفاعلي (${items.size})"
+                      setTextColor(Color.parseColor("#F59E0B"))
                       textSize = 14.5f
                       setTypeface(null, Typeface.BOLD)
                       layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
@@ -2603,14 +2817,13 @@ jobs:
                           cornerRadius = dp(7).toFloat()
                           setStroke(dp(1), Color.parseColor("#10B981"))
                       }
-                      layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
                   }
                   header.addView(touchPickBtn)
                   sheet.addView(header)
 
                   val folderTv = TextView(this).apply {
                       text = "📁 مكان الحفظ: ${DownloadEngine.getSaveLabel(this@MainActivity)} (تغيير)"
-                      setTextColor(Color.parseColor("#F59E0B"))
+                      setTextColor(Color.parseColor("#10B981"))
                       textSize = 11.5f
                       setPadding(0, dp(2), 0, dp(8))
                       setOnClickListener {
@@ -2623,7 +2836,7 @@ jobs:
 
                   val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   val scroll = ScrollView(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(-1, dp(310))
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(330))
                       addView(listCol)
                   }
                   sheet.addView(scroll)
@@ -2636,68 +2849,116 @@ jobs:
                       enableTouchSelectMode()
                   }
 
-                  if (videos.isEmpty()) {
+                  if (items.isEmpty()) {
                       listCol.addView(TextView(this).apply {
-                          text = "لم يتم العثور على فيديوهات في هذه الصفحة.\nيمكنك استخدام (التقاط باللمس) بالأعلى أو فتح صفحة الفيديو."
+                          text = "لم يتم العثور على عناصر قابلة للتحميل حالياً.\nاضغط (التقاط باللمس) بالأعلى والمس أي عنصر في الصفحة."
                           setTextColor(Color.parseColor("#94A3B8"))
                           textSize = 12f
                           gravity = Gravity.CENTER
                           setPadding(dp(8), dp(28), dp(8), dp(28))
                       })
                   } else {
-                      for ((kind, title, link) in videos) {
-                          val rowCard = LinearLayout(this).apply {
+                      for (item in items) {
+                          val card = LinearLayout(this).apply {
                               orientation = LinearLayout.HORIZONTAL
                               gravity = Gravity.CENTER_VERTICAL
-                              setPadding(dp(10), dp(9), dp(10), dp(9))
+                              setPadding(dp(8), dp(8), dp(8), dp(8))
                               background = GradientDrawable().apply {
                                   setColor(Color.parseColor("#1B202B"))
-                                  cornerRadius = dp(9).toFloat()
+                                  cornerRadius = dp(10).toFloat()
                                   setStroke(dp(1), Color.parseColor("#2A3140"))
                               }
-                              layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) }
+                              layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
                           }
-                          val infoCol = LinearLayout(this).apply {
+
+                          val thumbIv = createRoundedThumbView(item.thumbUrl, 86, 54).apply {
+                              (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(9)
+                          }
+
+                          val metaCol = LinearLayout(this).apply {
                               orientation = LinearLayout.VERTICAL
-                              layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) }
+                              layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) }
                           }
-                          infoCol.addView(TextView(this).apply {
-                              text = kind
-                              setTextColor(Color.parseColor("#10B981"))
-                              textSize = 10.5f
-                              setTypeface(null, Typeface.BOLD)
-                          })
-                          infoCol.addView(TextView(this).apply {
-                              text = title
+                          val titleTv = TextView(this).apply {
+                              text = item.title
                               setTextColor(Color.parseColor("#F1F5F9"))
                               textSize = 12f
+                              setTypeface(null, Typeface.BOLD)
                               maxLines = 2
                               ellipsize = TextUtils.TruncateAt.END
-                          })
-                          val dlChip = TextView(this).apply {
+                          }
+                          val sizeTv = TextView(this).apply {
+                              text = "⚡ جاري التعرف على الحجم..."
+                              setTextColor(Color.parseColor("#F59E0B"))
+                              textSize = 10.5f
+                              setPadding(0, dp(3), 0, 0)
+                          }
+                          metaCol.addView(titleTv)
+                          metaCol.addView(sizeTv)
+
+                          val dlBtn = TextView(this).apply {
                               text = "⬇ تحميل"
                               setTextColor(Color.parseColor("#0D1015"))
                               textSize = 11.5f
                               setTypeface(null, Typeface.BOLD)
-                              setPadding(dp(10), dp(6), dp(10), dp(6))
+                              setPadding(dp(9), dp(7), dp(9), dp(7))
                               background = GradientDrawable().apply {
                                   setColor(Color.parseColor("#10B981"))
                                   cornerRadius = dp(7).toFloat()
                               }
                           }
-                          rowCard.addView(infoCol)
-                          rowCard.addView(dlChip)
-                          rowCard.setOnClickListener {
-                              dlg.dismiss()
-                              val ytId = YouTubeResolver.extractVideoId(link)
-                              if (ytId != null) {
-                                  showYouTubeQualityDialog(ytId, title)
+
+                          card.addView(thumbIv)
+                          card.addView(metaCol)
+                          card.addView(dlBtn)
+                          listCol.addView(card)
+
+                          if (item.ytId != null) {
+                              val cached = YouTubeResolver.getCached(item.ytId)
+                              if (cached != null && cached.streams.isNotEmpty()) {
+                                  if (cached.title.isNotBlank()) titleTv.text = cached.title
+                                  val best = cached.streams.firstOrNull { it.height in 360..480 } ?: cached.streams.first()
+                                  sizeTv.text = "📦 ${best.quality} • ${YouTubeResolver.fmtSize(best.bytes)} (${cached.streams.size} صيغ)"
+                                  sizeTv.setTextColor(Color.parseColor("#10B981"))
                               } else {
-                                  val fn = DownloadEngine.sanitizeName(title) + ".mp4"
-                                  showAddDirectLinkDialog(prefillUrl = link, prefillName = fn)
+                                  YouTubeResolver.prefetchAsync(item.ytId, item.title) { info ->
+                                      runOnUiThread {
+                                          if (!dlg.isShowing) return@runOnUiThread
+                                          if (info.title.isNotBlank()) titleTv.text = info.title
+                                          val best = info.streams.firstOrNull { it.height in 360..480 } ?: info.streams.firstOrNull()
+                                          if (best != null) {
+                                              sizeTv.text = "📦 ${best.quality} • ${YouTubeResolver.fmtSize(best.bytes)} (${info.streams.size} صيغ)"
+                                              sizeTv.setTextColor(Color.parseColor("#10B981"))
+                                          } else {
+                                              sizeTv.text = "▶️ جاهز لاختيار الجودة"
+                                          }
+                                      }
+                                  }
+                              }
+                          } else {
+                              DownloadEngine.probeFileSizeFast(item.url) { bytes ->
+                                  if (!dlg.isShowing) return@probeFileSizeFast
+                                  if (bytes > 0L) {
+                                      sizeTv.text = "📦 الحجم: ${DownloadEngine.fmtBytes(bytes)}"
+                                      sizeTv.setTextColor(Color.parseColor("#10B981"))
+                                  } else {
+                                      sizeTv.text = "🎬 جاهز للتحميل المباشر"
+                                      sizeTv.setTextColor(Color.parseColor("#94A3B8"))
+                                  }
                               }
                           }
-                          listCol.addView(rowCard)
+
+                          val openChoiceAction = {
+                              dlg.dismiss()
+                              if (item.ytId != null) {
+                                  showYouTubeQualityDialog(item.ytId, titleTv.text.toString())
+                              } else {
+                                  val fn = DownloadEngine.sanitizeName(titleTv.text.toString()) + ".mp4"
+                                  showAddDirectLinkDialog(prefillUrl = item.url, prefillName = fn, thumbUrl = item.thumbUrl)
+                              }
+                          }
+                          dlBtn.setOnClickListener { openChoiceAction() }
+                          card.setOnClickListener { openChoiceAction() }
                       }
                   }
 
@@ -2734,6 +2995,7 @@ jobs:
                               var cur = e.target;
                               var foundUrl = '';
                               var foundTitle = '';
+                              var foundThumb = '';
                               for (var i = 0; i < 6 && cur; i++) {
                                   if (cur.tagName === 'VIDEO' || cur.tagName === 'AUDIO') {
                                       foundUrl = cur.currentSrc || cur.src || '';
@@ -2742,11 +3004,14 @@ jobs:
                                           if (s) foundUrl = s.src || '';
                                       }
                                       foundTitle = document.title || '';
+                                      foundThumb = cur.poster || '';
                                       if (foundUrl) break;
                                   }
                                   if (cur.tagName === 'A' && cur.href) {
                                       foundUrl = cur.href;
                                       foundTitle = (cur.innerText || cur.getAttribute('aria-label') || '').trim();
+                                      var img = cur.querySelector('img');
+                                      if (img) foundThumb = img.src || '';
                                       break;
                                   }
                                   cur = cur.parentElement;
@@ -2754,7 +3019,7 @@ jobs:
                               document.removeEventListener('click', window.__novaTouchHandler, true);
                               window.__novaTouchHandler = null;
                               if (window.NovaBridge) {
-                                  window.NovaBridge.onTouchElementCaptured(foundUrl, foundTitle);
+                                  window.NovaBridge.onTouchElementCaptured(foundUrl, foundTitle, foundThumb);
                               }
                           };
                           document.addEventListener('click', window.__novaTouchHandler, true);
@@ -2797,25 +3062,28 @@ jobs:
                           (function() {
                               var found = [];
                               var seen = {};
-                              function pushUrl(u) {
+                              var poster = '';
+                              var og = document.querySelector('meta[property="og:image"]');
+                              if (og) poster = og.content || '';
+                              function pushUrl(u, p) {
                                   if (!u || !u.startsWith('http') || seen[u]) return;
                                   seen[u] = true;
-                                  found.push(u);
+                                  found.push({u: u, p: p || poster});
                               }
                               document.querySelectorAll('video').forEach(function(v) {
-                                  pushUrl(v.currentSrc);
-                                  pushUrl(v.src);
+                                  pushUrl(v.currentSrc, v.poster);
+                                  pushUrl(v.src, v.poster);
                               });
                               document.querySelectorAll('video source, source').forEach(function(s) {
-                                  pushUrl(s.src);
+                                  pushUrl(s.src, poster);
                               });
-                              var og = document.querySelector('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
-                              if (og) pushUrl(og.content);
+                              var ogv = document.querySelector('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
+                              if (ogv) pushUrl(ogv.content, poster);
                               if (window.performance && performance.getEntriesByType) {
                                   performance.getEntriesByType('resource').forEach(function(r) {
                                       var n = (r.name || '').toLowerCase();
                                       if (n.indexOf('.mp4') !== -1 || n.indexOf('.m3u8') !== -1 || n.indexOf('.mpd') !== -1 || n.indexOf('.webm') !== -1 || n.indexOf('mime=video') !== -1) {
-                                          pushUrl(r.name);
+                                          pushUrl(r.name, poster);
                                       }
                                   });
                               }
@@ -2830,33 +3098,34 @@ jobs:
                               val unescaped = JSONObject("{\"v\":$raw}").getString("v")
                               val arr = JSONArray(unescaped)
                               for (i in 0 until arr.length()) {
-                                  val u = arr.getString(i)
+                                  val o = arr.getJSONObject(i)
+                                  val u = o.getString("u")
                                   if (merged.none { it.url == u }) {
                                       val cleanTitle = DownloadEngine.sanitizeName(tab.title.ifBlank { "Video" }) + "_${merged.size + 1}.mp4"
-                                      merged.add(SniffedMedia(u, cleanTitle, "video/mp4"))
+                                      merged.add(SniffedMedia(u, cleanTitle, "video/mp4", o.optString("p", "")))
                                   }
                               }
                           }
 
                           if (merged.isEmpty()) {
                               AlertDialog.Builder(this)
-                                  .setTitle("🎬 تحميل الفيديو")
-                                  .setMessage("شغّل الفيديو في الصفحة لمدة ثانيتين ثم اضغط زر التحميل العائم مرة أخرى، أو استخدم (التحميل الذكي).")
-                                  .setPositiveButton("🎯 التحميل الذكي") { _, _ -> handleSmartDownloadOption() }
+                                  .setTitle("🎬 التحميل")
+                                  .setMessage("شغّل الفيديو في الصفحة لمدة ثانيتين ثم اضغط زر التحميل العائم مرة أخرى، أو افتح (التحميل التفاعلي).")
+                                  .setPositiveButton("🎯 التحميل التفاعلي") { _, _ -> handleInteractiveSmartWindowOption() }
                                   .setNegativeButton("إلغاء", null)
                                   .show()
                               return@evaluateJavascript
                           }
 
                           if (merged.size == 1) {
-                              showAddDirectLinkDialog(prefillUrl = merged[0].url, prefillName = merged[0].title)
+                              showAddDirectLinkDialog(prefillUrl = merged[0].url, prefillName = merged[0].title, thumbUrl = merged[0].thumbUrl)
                           } else {
                               val labels = merged.mapIndexed { idx, m -> "🎬 فيديو ${idx + 1} • ${m.title}" }.toTypedArray()
                               AlertDialog.Builder(this)
                                   .setTitle("اختر الفيديو للتحميل (${merged.size})")
                                   .setItems(labels) { _, which ->
                                       val chosen = merged[which]
-                                      showAddDirectLinkDialog(prefillUrl = chosen.url, prefillName = chosen.title)
+                                      showAddDirectLinkDialog(prefillUrl = chosen.url, prefillName = chosen.title, thumbUrl = chosen.thumbUrl)
                                   }
                                   .setNegativeButton("إلغاء", null)
                                   .show()
@@ -2876,12 +3145,23 @@ jobs:
                           setStroke(dp(1), Color.parseColor("#2A3140"))
                       }
                   }
-                  box.addView(TextView(this).apply {
+
+                  val hdrRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  val thumbIv = createRoundedThumbView(YouTubeResolver.thumbUrlFor(videoId), 78, 48).apply {
+                      (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
+                  }
+                  hdrRow.addView(thumbIv)
+                  hdrRow.addView(TextView(this).apply {
                       text = "🎬 تحميل الفيديو (من الأقل للأعلى جودة)"
                       setTextColor(Color.parseColor("#F1F5F9"))
-                      textSize = 14f
+                      textSize = 13.5f
                       setTypeface(null, Typeface.BOLD)
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
                   })
+                  box.addView(hdrRow)
 
                   val nameEt = EditText(this).apply {
                       setText(DownloadEngine.sanitizeName(pageTitle.replace("- YouTube", "").trim().ifBlank { "YouTube_$videoId" }))
@@ -3052,7 +3332,7 @@ jobs:
                       populateStreams(cached)
                   } else {
                       ioPool.execute {
-                          val info = YouTubeResolver.resolve(videoId, pageTitle)
+                          val info = YouTubeResolver.resolve(videoId, pageTitle, forceRefresh = false)
                           runOnUiThread {
                               if (dlg.isShowing) populateStreams(info)
                           }
@@ -3981,11 +4261,20 @@ jobs:
                       .show()
               }
 
-              private fun showAddDirectLinkDialog(prefillUrl: String = "", prefillName: String = "") {
+              private fun showAddDirectLinkDialog(prefillUrl: String = "", prefillName: String = "", thumbUrl: String = "") {
                   val box = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       layoutDirection = View.LAYOUT_DIRECTION_RTL
                       setPadding(dp(16), dp(12), dp(16), dp(8))
+                  }
+                  if (thumbUrl.isNotBlank()) {
+                      val preview = createRoundedThumbView(thumbUrl, 120, 68).apply {
+                          (layoutParams as LinearLayout.LayoutParams).apply {
+                              gravity = Gravity.CENTER_HORIZONTAL
+                              bottomMargin = dp(8)
+                          }
+                      }
+                      box.addView(preview)
                   }
                   val linkEt = EditText(this).apply {
                       hint = "رابط التحميل المباشر (https://...)"
@@ -4361,6 +4650,6 @@ jobs:
       - name: Upload NovaBrowser APK
         uses: actions/upload-artifact@v4
         with:
-          name: NovaBrowser_v2.2_APK
+          name: NovaBrowser_v2.3_APK
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 14

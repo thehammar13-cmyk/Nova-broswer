@@ -1,4 +1,4 @@
-name: Build NovaBrowser v2.0 APK
+name: Build NovaBrowser v2.1 APK
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Generate NovaBrowser v2.0 Project Files
+      - name: Generate NovaBrowser v2.1 Project Files
         run: |
           mkdir -p app/src/main/java/com/novabrowser/app
           mkdir -p app/src/main/res/values
@@ -88,8 +88,8 @@ jobs:
                   applicationId = "com.novabrowser.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "2.0"
+                  versionCode = 3
+                  versionName = "2.1"
               }
 
               signingConfigs {
@@ -1095,7 +1095,7 @@ jobs:
                   val sMode = customSaveMode ?: (p.getString("save_mode", "DOWNLOADS") ?: "DOWNLOADS")
                   val sTree = customTreeUri ?: p.getString("save_tree_uri", "").orEmpty()
                   val sLabel = customSaveLabel ?: when (sMode) {
-                      "SAF" -> if (sTree.isNotBlank()) (customSaveLabel ?: p.getString("save_tree_label", "مجلد مخصص") ?: "مجلد مخصص") else "Download/NovaBrowser"
+                      "SAF" -> if (sTree.isNotBlank()) (p.getString("save_tree_label", "مجلد مخصص") ?: "مجلد مخصص") else "Download/NovaBrowser"
                       "MOVIES" -> "Movies/NovaBrowser"
                       "MUSIC" -> "Music/NovaBrowser"
                       else -> "Download/NovaBrowser"
@@ -1697,10 +1697,12 @@ jobs:
           import android.text.InputType
           import android.text.TextUtils
           import android.view.Gravity
+          import android.view.MotionEvent
           import android.view.View
           import android.view.ViewGroup
           import android.view.inputmethod.EditorInfo
           import android.webkit.CookieManager
+          import android.webkit.JavascriptInterface
           import android.webkit.RenderProcessGoneDetail
           import android.webkit.URLUtil
           import android.webkit.WebChromeClient
@@ -1729,6 +1731,7 @@ jobs:
           import java.net.URLEncoder
           import java.util.UUID
           import java.util.concurrent.Executors
+          import kotlin.math.abs
 
           class MainActivity : AppCompatActivity() {
 
@@ -1753,6 +1756,25 @@ jobs:
                   val mime: String
               )
 
+              inner class NovaJsBridge {
+                  @JavascriptInterface
+                  fun onInteractiveCaptured(targetUrl: String?, title: String?, mimeHint: String?) {
+                      val cleanUrl = targetUrl?.trim().orEmpty()
+                      runOnUiThread {
+                          disableInteractiveMode()
+                          if (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+                              val guessed = title?.trim()?.takeIf { it.isNotBlank() }
+                                  ?: URLUtil.guessFileName(cleanUrl, null, mimeHint)
+                              showAddDirectLinkDialog(prefillUrl = cleanUrl, prefillName = guessed)
+                          } else if (cleanUrl.startsWith("blob:")) {
+                              Toast.makeText(this@MainActivity, "هذا الرابط محمي (Blob)، جرّب خيار (تحميل الفيديو) لالتقاط البث", Toast.LENGTH_LONG).show()
+                          } else {
+                              Toast.makeText(this@MainActivity, "العنصر المضغوط لا يحتوي على رابط مباشر، جرّب (كل الروابط)", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  }
+              }
+
               private val tabs = mutableListOf<BrowserTab>()
               private var currentTabIdx = 0
               private val sniffedList = mutableListOf<SniffedMedia>()
@@ -1771,8 +1793,9 @@ jobs:
               private lateinit var vpnCardSwitch: SwitchCompat
               private lateinit var speedDialGrid: LinearLayout
 
-              private lateinit var snifferBanner: LinearLayout
-              private lateinit var snifferTitleTv: TextView
+              private lateinit var interactiveBar: LinearLayout
+              private lateinit var floatingDownloadBtn: FrameLayout
+              private lateinit var floatingBadgeTv: TextView
               private lateinit var miniDownloadBar: LinearLayout
               private lateinit var miniDlTitleTv: TextView
               private lateinit var miniDlProgress: ProgressBar
@@ -1784,6 +1807,7 @@ jobs:
               private var customView: View? = null
               private var customCallback: WebChromeClient.CustomViewCallback? = null
               private var adBlockEnabled = true
+              private var interactiveModeActive = false
               private var pendingSafCallback: ((String, String) -> Unit)? = null
 
               private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -1834,6 +1858,10 @@ jobs:
                               customCallback?.onCustomViewHidden()
                               return
                           }
+                          if (interactiveModeActive) {
+                              disableInteractiveMode()
+                              return
+                          }
                           val tab = activeTab()
                           if (!tab.isHome) {
                               if (tab.webView.canGoBack()) {
@@ -1859,6 +1887,7 @@ jobs:
 
               private fun activeTab(): BrowserTab = tabs[currentTabIdx.coerceIn(0, tabs.lastIndex)]
 
+              @SuppressLint("ClickableViewAccessibility")
               private fun buildMainLayout() {
                   val rootFrame = FrameLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#0B0F17"))
@@ -1966,6 +1995,52 @@ jobs:
                   }
                   mainCol.addView(progressBar)
 
+                  interactiveBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      gravity = Gravity.CENTER_VERTICAL
+                      visibility = View.GONE
+                      setBackgroundColor(Color.parseColor("#1E3A8A"))
+                      setPadding(dp(10), dp(7), dp(10), dp(7))
+                  }
+                  interactiveBar.addView(TextView(this).apply {
+                      text = "🎯 اضغط على أي رابط أو فيديو في الصفحة"
+                      setTextColor(Color.WHITE)
+                      textSize = 11.5f
+                      setTypeface(null, Typeface.BOLD)
+                      maxLines = 1
+                      ellipsize = TextUtils.TruncateAt.END
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                  })
+                  val scanAllBtn = TextView(this).apply {
+                      text = "📋 كل الروابط"
+                      setTextColor(Color.WHITE)
+                      textSize = 11f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(dp(8), dp(5), dp(8), dp(5))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#2563EB"))
+                          cornerRadius = dp(6).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(5) }
+                      setOnClickListener { extractAndShowAllPageLinks() }
+                  }
+                  val exitInteractiveBtn = TextView(this).apply {
+                      text = "✖"
+                      setTextColor(Color.WHITE)
+                      textSize = 12f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(dp(8), dp(5), dp(8), dp(5))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#991B1B"))
+                          cornerRadius = dp(6).toFloat()
+                      }
+                      setOnClickListener { disableInteractiveMode() }
+                  }
+                  interactiveBar.addView(scanAllBtn)
+                  interactiveBar.addView(exitInteractiveBtn)
+                  mainCol.addView(interactiveBar)
+
                   val centerFrame = FrameLayout(this).apply {
                       layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
                   }
@@ -1990,43 +2065,86 @@ jobs:
 
                   homeView = buildHomeDashboard()
                   centerFrame.addView(homeView)
-                  mainCol.addView(centerFrame)
 
-                  snifferBanner = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      layoutDirection = View.LAYOUT_DIRECTION_RTL
-                      gravity = Gravity.CENTER_VERTICAL
+                  floatingDownloadBtn = FrameLayout(this).apply {
                       visibility = View.GONE
-                      setPadding(dp(12), dp(9), dp(12), dp(9))
-                      background = GradientDrawable().apply {
-                          setColor(Color.parseColor("#182234"))
-                          setStroke(dp(1), Color.parseColor("#F59E0B"))
+                      elevation = dp(8).toFloat()
+                      layoutParams = FrameLayout.LayoutParams(dp(56), dp(56)).apply {
+                          gravity = Gravity.BOTTOM or Gravity.START
+                          setMargins(dp(16), 0, dp(16), dp(18))
                       }
                   }
-                  snifferTitleTv = TextView(this).apply {
-                      text = "☁️ 1DM+ Sniffer: تم التقاط فيديو"
+                  val fabCircle = TextView(this).apply {
+                      text = "⬇"
                       setTextColor(Color.WHITE)
-                      textSize = 12.5f
+                      textSize = 22f
                       setTypeface(null, Typeface.BOLD)
-                      maxLines = 1
-                      ellipsize = TextUtils.TruncateAt.END
-                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                  }
-                  val snifferDlBtn = TextView(this).apply {
-                      text = "⬇ تحميل الآن"
-                      setTextColor(Color.WHITE)
-                      textSize = 12f
-                      setTypeface(null, Typeface.BOLD)
-                      setPadding(dp(12), dp(6), dp(12), dp(6))
-                      background = GradientDrawable().apply {
-                          setColor(Color.parseColor("#2563EB"))
-                          cornerRadius = dp(8).toFloat()
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable(
+                          GradientDrawable.Orientation.TL_BR,
+                          intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1D4ED8"))
+                      ).apply {
+                          shape = GradientDrawable.OVAL
+                          setStroke(dp(2), Color.parseColor("#F59E0B"))
                       }
-                      setOnClickListener { handleDownloadAction() }
+                      layoutParams = FrameLayout.LayoutParams(-1, -1)
                   }
-                  snifferBanner.addView(snifferTitleTv)
-                  snifferBanner.addView(snifferDlBtn)
-                  mainCol.addView(snifferBanner)
+                  floatingBadgeTv = TextView(this).apply {
+                      text = ""
+                      visibility = View.GONE
+                      setTextColor(Color.parseColor("#0B0F17"))
+                      textSize = 10f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#F59E0B"))
+                          shape = GradientDrawable.OVAL
+                      }
+                      layoutParams = FrameLayout.LayoutParams(dp(20), dp(20)).apply {
+                          gravity = Gravity.TOP or Gravity.END
+                      }
+                  }
+                  floatingDownloadBtn.addView(fabCircle)
+                  floatingDownloadBtn.addView(floatingBadgeTv)
+
+                  var dX = 0f
+                  var dY = 0f
+                  var downRawX = 0f
+                  var downRawY = 0f
+                  var isDragging = false
+                  floatingDownloadBtn.setOnTouchListener { v, event ->
+                      when (event.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              dX = v.x - event.rawX
+                              dY = v.y - event.rawY
+                              downRawX = event.rawX
+                              downRawY = event.rawY
+                              isDragging = false
+                              true
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              if (abs(event.rawX - downRawX) > dp(8) || abs(event.rawY - downRawY) > dp(8)) {
+                                  isDragging = true
+                              }
+                              if (isDragging) {
+                                  val maxX = (centerFrame.width - v.width).coerceAtLeast(0).toFloat()
+                                  val maxY = (centerFrame.height - v.height).coerceAtLeast(0).toFloat()
+                                  v.x = (event.rawX + dX).coerceIn(0f, maxX)
+                                  v.y = (event.rawY + dY).coerceIn(0f, maxY)
+                              }
+                              true
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              if (!isDragging) {
+                                  showFloatingDownloadOptionsPopup()
+                              }
+                              true
+                          }
+                          else -> false
+                      }
+                  }
+                  centerFrame.addView(floatingDownloadBtn)
+                  mainCol.addView(centerFrame)
 
                   miniDownloadBar = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
@@ -2115,6 +2233,315 @@ jobs:
                   rootFrame.addView(fullscreenLayer)
 
                   setContentView(rootFrame)
+              }
+
+              private fun showFloatingDownloadOptionsPopup() {
+                  val sheet = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(20), dp(18), dp(20), dp(18))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#131926"))
+                          cornerRadius = dp(18).toFloat()
+                          setStroke(dp(1), Color.parseColor("#2E3A54"))
+                      }
+                  }
+
+                  sheet.addView(TextView(this).apply {
+                      text = "⬇️ خيارات التحميل"
+                      setTextColor(Color.WHITE)
+                      textSize = 17.5f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      setPadding(0, 0, 0, dp(14))
+                  })
+
+                  val dlg = AlertDialog.Builder(this).setView(sheet).create()
+                  dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+                  fun makeOptionButton(title: String, subtitle: String, bgColor: String, strokeColor: String, onClick: () -> Unit): LinearLayout {
+                      return LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          setPadding(dp(14), dp(12), dp(14), dp(12))
+                          background = GradientDrawable().apply {
+                              setColor(Color.parseColor(bgColor))
+                              cornerRadius = dp(12).toFloat()
+                              setStroke(dp(1), Color.parseColor(strokeColor))
+                          }
+                          layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+
+                          addView(TextView(this@MainActivity).apply {
+                              text = title
+                              setTextColor(Color.WHITE)
+                              textSize = 15f
+                              setTypeface(null, Typeface.BOLD)
+                          })
+                          if (subtitle.isNotBlank()) {
+                              addView(TextView(this@MainActivity).apply {
+                                  text = subtitle
+                                  setTextColor(Color.parseColor("#CBD5E1"))
+                                  textSize = 11.5f
+                                  setPadding(0, dp(3), 0, 0)
+                              })
+                          }
+                          setOnClickListener {
+                              dlg.dismiss()
+                              onClick()
+                          }
+                      }
+                  }
+
+                  sheet.addView(
+                      makeOptionButton(
+                          title = "1. 🎯 التحميل التفاعلي",
+                          subtitle = "اضغط على أي رابط أو ملف أو فيديو داخل الصفحة لالتقاطه وتحميله",
+                          bgColor = "#1E293B",
+                          strokeColor = "#3B82F6"
+                      ) {
+                          enableInteractiveMode()
+                      }
+                  )
+
+                  sheet.addView(
+                      makeOptionButton(
+                          title = "2. 🎬 تحميل الفيديو",
+                          subtitle = "استخراج وتحميل الفيديو من الصفحة الحالية (يوتيوب أو أي موقع آخر)",
+                          bgColor = "#172554",
+                          strokeColor = "#F59E0B"
+                      ) {
+                          handleVideoDownloadOption()
+                      }
+                  )
+
+                  sheet.addView(
+                      makeOptionButton(
+                          title = "3. ✖️ الإلغاء",
+                          subtitle = "",
+                          bgColor = "#1F2937",
+                          strokeColor = "#4B5563"
+                      ) {
+                      }
+                  )
+
+                  dlg.show()
+              }
+
+              private fun enableInteractiveMode() {
+                  val tab = activeTab()
+                  if (tab.isHome) return
+                  interactiveModeActive = true
+                  interactiveBar.visibility = View.VISIBLE
+                  val js = """
+                      (function() {
+                          if (window.__novaInteractiveHandler) {
+                              document.removeEventListener('click', window.__novaInteractiveHandler, true);
+                          }
+                          window.__novaInteractiveHandler = function(e) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              var el = e.target;
+                              var foundUrl = '';
+                              var foundTitle = '';
+                              var cur = el;
+                              for (var i = 0; i < 6 && cur; i++) {
+                                  if (cur.tagName === 'VIDEO' || cur.tagName === 'AUDIO') {
+                                      foundUrl = cur.currentSrc || cur.src || '';
+                                      if (!foundUrl) {
+                                          var s = cur.querySelector('source');
+                                          if (s) foundUrl = s.src || '';
+                                      }
+                                      foundTitle = cur.getAttribute('title') || document.title || '';
+                                      if (foundUrl) break;
+                                  }
+                                  if (cur.tagName === 'A' && cur.href) {
+                                      foundUrl = cur.href;
+                                      foundTitle = (cur.innerText || cur.getAttribute('title') || '').trim();
+                                      break;
+                                  }
+                                  if (cur.tagName === 'IMG' && cur.src) {
+                                      foundUrl = cur.src;
+                                      foundTitle = cur.alt || 'image';
+                                      break;
+                                  }
+                                  var dataUrl = cur.getAttribute && (cur.getAttribute('data-url') || cur.getAttribute('data-src') || cur.getAttribute('data-href'));
+                                  if (dataUrl) {
+                                      foundUrl = dataUrl;
+                                      foundTitle = (cur.innerText || '').trim();
+                                      break;
+                                  }
+                                  cur = cur.parentElement;
+                              }
+                              document.removeEventListener('click', window.__novaInteractiveHandler, true);
+                              window.__novaInteractiveHandler = null;
+                              if (window.NovaBridge) {
+                                  window.NovaBridge.onInteractiveCaptured(foundUrl, foundTitle, '');
+                              }
+                          };
+                          document.addEventListener('click', window.__novaInteractiveHandler, true);
+                      })();
+                  """.trimIndent()
+                  tab.webView.evaluateJavascript(js, null)
+                  Toast.makeText(this, "🎯 التحميل التفاعلي: اضغط على أي عنصر أو رابط في الصفحة", Toast.LENGTH_SHORT).show()
+              }
+
+              private fun disableInteractiveMode() {
+                  interactiveModeActive = false
+                  interactiveBar.visibility = View.GONE
+                  val tab = activeTab()
+                  if (!tab.isHome) {
+                      tab.webView.evaluateJavascript(
+                          "if(window.__novaInteractiveHandler){document.removeEventListener('click',window.__novaInteractiveHandler,true);window.__novaInteractiveHandler=null;}",
+                          null
+                      )
+                  }
+              }
+
+              private fun extractAndShowAllPageLinks() {
+                  val tab = activeTab()
+                  if (tab.isHome) return
+                  disableInteractiveMode()
+                  val scanJs = """
+                      (function() {
+                          var out = [];
+                          var seen = {};
+                          function add(u, t, k) {
+                              if (!u || !u.startsWith('http') || seen[u]) return;
+                              seen[u] = true;
+                              out.push({u: u, t: (t || '').trim().slice(0, 60), k: k});
+                          }
+                          document.querySelectorAll('video, source').forEach(function(v) {
+                              add(v.currentSrc || v.src, document.title, '🎬 فيديو');
+                          });
+                          document.querySelectorAll('audio').forEach(function(a) {
+                              add(a.currentSrc || a.src, document.title, '🎵 صوت');
+                          });
+                          document.querySelectorAll('a[href]').forEach(function(a) {
+                              var h = a.href;
+                              var low = h.toLowerCase().split('?')[0];
+                              var isFile = /\.(mp4|mkv|webm|mp3|m4a|pdf|zip|rar|apk|exe|doc|docx|xls|xlsx|ppt|pptx|jpg|png)$/.test(low);
+                              if (isFile || (a.innerText && a.innerText.trim().length > 1)) {
+                                  add(h, a.innerText || a.title || h, isFile ? '📥 ملف' : '🔗 رابط');
+                              }
+                          });
+                          return JSON.stringify(out.slice(0, 35));
+                      })();
+                  """.trimIndent()
+
+                  tab.webView.evaluateJavascript(scanJs) { raw ->
+                      val list = mutableListOf<Triple<String, String, String>>()
+                      runCatching {
+                          val unescaped = JSONObject("{\"v\":$raw}").getString("v")
+                          val arr = JSONArray(unescaped)
+                          for (i in 0 until arr.length()) {
+                              val o = arr.getJSONObject(i)
+                              list.add(Triple(o.getString("k"), o.getString("t"), o.getString("u")))
+                          }
+                      }
+                      if (list.isEmpty()) {
+                          Toast.makeText(this, "لم يتم العثور على روابط قابلة للتحميل في هذه الصفحة", Toast.LENGTH_SHORT).show()
+                          return@evaluateJavascript
+                      }
+                      val labels = list.map { (k, t, u) ->
+                          val titleShow = t.ifBlank { URLUtil.guessFileName(u, null, null) }
+                          "$k: $titleShow"
+                      }.toTypedArray()
+
+                      AlertDialog.Builder(this)
+                          .setTitle("🎯 عناصر الصفحة القابلة للتحميل (${list.size})")
+                          .setItems(labels) { _, which ->
+                              val (_, t, u) = list[which]
+                              val fn = t.takeIf { it.isNotBlank() && it.contains(".") } ?: URLUtil.guessFileName(u, null, null)
+                              showAddDirectLinkDialog(prefillUrl = u, prefillName = fn)
+                          }
+                          .setNegativeButton("إغلاق", null)
+                          .show()
+                  }
+              }
+
+              private fun handleVideoDownloadOption() {
+                  val tab = activeTab()
+                  val ytId = YouTubeResolver.extractVideoId(tab.url)
+                  if (ytId != null) {
+                      showYouTubeQualityDialog(ytId, tab.title)
+                      return
+                  }
+
+                  val domScanJs = """
+                      (function() {
+                          var found = [];
+                          var seen = {};
+                          function pushUrl(u) {
+                              if (!u || !u.startsWith('http') || seen[u]) return;
+                              seen[u] = true;
+                              found.push(u);
+                          }
+                          document.querySelectorAll('video').forEach(function(v) {
+                              pushUrl(v.currentSrc);
+                              pushUrl(v.src);
+                          });
+                          document.querySelectorAll('video source, source').forEach(function(s) {
+                              pushUrl(s.src);
+                          });
+                          var og = document.querySelector('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
+                          if (og) pushUrl(og.content);
+                          if (window.performance && performance.getEntriesByType) {
+                              performance.getEntriesByType('resource').forEach(function(r) {
+                                  var n = (r.name || '').toLowerCase();
+                                  if (n.indexOf('.mp4') !== -1 || n.indexOf('.m3u8') !== -1 || n.indexOf('.mpd') !== -1 || n.indexOf('.webm') !== -1 || n.indexOf('mime=video') !== -1) {
+                                      pushUrl(r.name);
+                                  }
+                              });
+                          }
+                          return JSON.stringify(found);
+                      })();
+                  """.trimIndent()
+
+                  tab.webView.evaluateJavascript(domScanJs) { raw ->
+                      val merged = mutableListOf<SniffedMedia>()
+                      synchronized(sniffedList) {
+                          merged.addAll(sniffedList)
+                      }
+                      runCatching {
+                          val unescaped = JSONObject("{\"v\":$raw}").getString("v")
+                          val arr = JSONArray(unescaped)
+                          for (i in 0 until arr.length()) {
+                              val u = arr.getString(i)
+                              if (merged.none { it.url == u }) {
+                                  val cleanTitle = DownloadEngine.sanitizeName(tab.title.ifBlank { "Video" }) + "_${merged.size + 1}.mp4"
+                                  merged.add(SniffedMedia(u, cleanTitle, "video/mp4"))
+                              }
+                          }
+                      }
+
+                      if (merged.isEmpty()) {
+                          AlertDialog.Builder(this)
+                              .setTitle("🎬 تحميل الفيديو")
+                              .setMessage("لم يتم رصد بث فيديو نشط بعد في هذه الصفحة.\n\n• اضغط على زر التشغيل (Play) داخل الفيديو لمدة ثانيتين ثم اضغط زر التحميل العائم واختر (تحميل الفيديو) مرة أخرى.\n• أو استخدم (التحميل التفاعلي) للضغط على الفيديو مباشرة.")
+                              .setPositiveButton("🎯 التحميل التفاعلي") { _, _ -> enableInteractiveMode() }
+                              .setNeutralButton("➕ لصق رابط") { _, _ -> showAddDirectLinkDialog() }
+                              .setNegativeButton("إلغاء", null)
+                              .show()
+                          return@evaluateJavascript
+                      }
+
+                      val labels = merged.mapIndexed { idx, m ->
+                          val extTag = when {
+                              m.url.lowercase().contains(".m3u8") -> "[HLS/M3U8]"
+                              m.url.lowercase().contains(".webm") -> "[WEBM]"
+                              else -> "[MP4]"
+                          }
+                          "🎬 فيديو ${idx + 1} $extTag • ${m.title}"
+                      }.toTypedArray()
+
+                      AlertDialog.Builder(this)
+                          .setTitle("🎬 الفيديوهات المكتشفة (${merged.size})")
+                          .setItems(labels) { _, which ->
+                              val chosen = merged[which]
+                              showAddDirectLinkDialog(prefillUrl = chosen.url, prefillName = chosen.title)
+                          }
+                          .setNegativeButton("إغاء", null)
+                          .show()
+                  }
               }
 
               private fun buildHomeDashboard(): ScrollView {
@@ -2382,6 +2809,7 @@ jobs:
                           mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                           userAgentString = CHROME_UA
                       }
+                      addJavascriptInterface(NovaJsBridge(), "NovaBridge")
                   }
                   CookieManager.getInstance().setAcceptCookie(!incognito)
                   CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !incognito)
@@ -2459,7 +2887,10 @@ jobs:
                           super.onPageStarted(view, url, favicon)
                           if (!url.isNullOrBlank() && url.startsWith("http")) {
                               tab.url = url
-                              if (tab === activeTab()) urlEt.setText(url)
+                              if (tab === activeTab()) {
+                                  urlEt.setText(url)
+                                  floatingDownloadBtn.visibility = View.VISIBLE
+                              }
                           }
                       }
 
@@ -2468,14 +2899,11 @@ jobs:
                           val u = url.orEmpty()
                           if (u.startsWith("http")) {
                               tab.url = u
-                              if (tab === activeTab()) urlEt.setText(u)
-                              if (!tab.isIncognito) saveHistory(tab.title, u)
-                              if (u.lowercase().contains("youtube.com")) {
-                                  runOnUiThread {
-                                      snifferTitleTv.text = "▶️ YouTube: الفيديو جاهز للتحميل"
-                                      snifferBanner.visibility = View.VISIBLE
-                                  }
+                              if (tab === activeTab()) {
+                                  urlEt.setText(u)
+                                  floatingDownloadBtn.visibility = View.VISIBLE
                               }
+                              if (!tab.isIncognito) saveHistory(tab.title, u)
                           }
                       }
 
@@ -2493,6 +2921,7 @@ jobs:
               }
 
               private fun selectTab(index: Int) {
+                  if (interactiveModeActive) disableInteractiveMode()
                   currentTabIdx = index.coerceIn(0, tabs.lastIndex)
                   val tab = activeTab()
                   webContainer.removeAllViews()
@@ -2502,15 +2931,18 @@ jobs:
                       homeView.visibility = View.VISIBLE
                       swipeRefresh.visibility = View.GONE
                       urlEt.setText("")
-                      snifferBanner.visibility = View.GONE
+                      floatingDownloadBtn.visibility = View.GONE
                   } else {
                       homeView.visibility = View.GONE
                       swipeRefresh.visibility = View.VISIBLE
                       urlEt.setText(tab.url)
+                      floatingDownloadBtn.visibility = View.VISIBLE
+                      updateFloatingBadge()
                   }
               }
 
               private fun switchToHome(tab: BrowserTab) {
+                  if (interactiveModeActive) disableInteractiveMode()
                   tab.isHome = true
                   tab.webView.stopLoading()
                   tab.webView.loadUrl("about:blank")
@@ -2534,13 +2966,15 @@ jobs:
               }
 
               private fun openUrlInCurrentTab(url: String) {
+                  if (interactiveModeActive) disableInteractiveMode()
                   val tab = activeTab()
                   tab.isHome = false
                   tab.url = url
-                  sniffedList.clear()
-                  snifferBanner.visibility = View.GONE
+                  synchronized(sniffedList) { sniffedList.clear() }
+                  updateFloatingBadge()
                   homeView.visibility = View.GONE
                   swipeRefresh.visibility = View.VISIBLE
+                  floatingDownloadBtn.visibility = View.VISIBLE
                   urlEt.setText(url)
                   tab.webView.loadUrl(url)
               }
@@ -2559,46 +2993,28 @@ jobs:
                   val ul = rawUrl.lowercase()
                   if (ul.contains("googlevideo.com") || ul.contains("i.ytimg.com") || ul.contains("gstatic.com")) return
                   val clean = ul.substringBefore('?').substringBefore('#')
-                  val isMedia = clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".webm") ||
-                      clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".mkv")
+                  val isMedia = clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".mpd") ||
+                      clean.endsWith(".webm") || clean.endsWith(".mkv") || clean.endsWith(".mov") ||
+                      clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".aac") ||
+                      ul.contains("mime=video") || ul.contains("type=video")
                   if (!isMedia) return
                   synchronized(sniffedList) {
                       if (sniffedList.any { it.url == rawUrl }) return
                       val fn = Uri.parse(rawUrl).lastPathSegment?.takeIf { it.isNotBlank() } ?: "media_${System.currentTimeMillis() % 10000}.mp4"
-                      val mime = if (clean.endsWith(".mp3") || clean.endsWith(".m4a")) "audio/mp4" else "video/mp4"
+                      val mime = if (clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".aac")) "audio/mp4" else "video/mp4"
                       sniffedList.add(0, SniffedMedia(rawUrl, fn, mime))
-                      if (sniffedList.size > 15) sniffedList.removeAt(sniffedList.lastIndex)
+                      if (sniffedList.size > 20) sniffedList.removeAt(sniffedList.lastIndex)
                   }
-                  runOnUiThread {
-                      if (!activeTab().isHome) {
-                          snifferTitleTv.text = "☁️ 1DM+ Sniffer: تم التقاط (${sniffedList.size}) ملف وسائط"
-                          snifferBanner.visibility = View.VISIBLE
-                      }
-                  }
+                  runOnUiThread { updateFloatingBadge() }
               }
 
-              private fun handleDownloadAction() {
-                  val tab = activeTab()
-                  val ytId = YouTubeResolver.extractVideoId(tab.url)
-                  if (ytId != null) {
-                      showYouTubeQualityDialog(ytId, tab.title)
-                      return
-                  }
-                  val captured = synchronized(sniffedList) { sniffedList.toList() }
-                  if (captured.isNotEmpty()) {
-                      val labels = captured.map { "🎬 ${it.title}" }.toTypedArray()
-                      AlertDialog.Builder(this)
-                          .setTitle("☁️ صائد الوسائط 1DM+ (${captured.size})")
-                          .setItems(labels) { _, which ->
-                              val m = captured[which]
-                              DownloadEngine.enqueue(this, m.title, m.url, CHROME_UA, m.mime)
-                              Toast.makeText(this, "📥 بدأ التحميل: ${m.title}", Toast.LENGTH_SHORT).show()
-                          }
-                          .setPositiveButton("مدير التحميلات") { _, _ -> showDownloadsDialog() }
-                          .setNegativeButton("إغلاق", null)
-                          .show()
+              private fun updateFloatingBadge() {
+                  val count = synchronized(sniffedList) { sniffedList.size }
+                  if (count > 0) {
+                      floatingBadgeTv.text = count.toString()
+                      floatingBadgeTv.visibility = View.VISIBLE
                   } else {
-                      showDownloadsDialog()
+                      floatingBadgeTv.visibility = View.GONE
                   }
               }
 
@@ -2886,7 +3302,7 @@ jobs:
                       listCol.removeAllViews()
                       if (DownloadEngine.items.isEmpty()) {
                           listCol.addView(TextView(this@MainActivity).apply {
-                              text = "لا توجد تحميلات حالياً.\nاضغط (+ رابط) بالأعلى أو اضغط على أي رابط تحميل في المتصفح."
+                              text = "لا توجد تحميلات حالياً.\nاستخدم الزر العائم أثناء التصفح أو اضغط (+ رابط) بالأعلى."
                               setTextColor(Color.parseColor("#94A3B8"))
                               gravity = Gravity.CENTER
                               setPadding(0, dp(36), 0, dp(36))
@@ -3160,14 +3576,20 @@ jobs:
                       .show()
               }
 
-              private fun showAddDirectLinkDialog() {
+              private fun showAddDirectLinkDialog(prefillUrl: String = "", prefillName: String = "") {
                   val box = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       layoutDirection = View.LAYOUT_DIRECTION_RTL
                       setPadding(dp(18), dp(14), dp(18), dp(8))
                   }
-                  val linkEt = EditText(this).apply { hint = "الصق رابط التحميل المباشر (https://...)" }
-                  val nameEt = EditText(this).apply { hint = "اسم الملف (اختياري)" }
+                  val linkEt = EditText(this).apply {
+                      hint = "الصق رابط التحميل المباشر (https://...)"
+                      setText(prefillUrl)
+                  }
+                  val nameEt = EditText(this).apply {
+                      hint = "اسم الملف (اختياري)"
+                      setText(prefillName)
+                  }
 
                   var chosenMode: String? = null
                   var chosenTreeUri: String? = null
@@ -3235,7 +3657,7 @@ jobs:
                   box.addView(segEt)
 
                   AlertDialog.Builder(this)
-                      .setTitle("➕ إضافة رابط تحميل مباشر")
+                      .setTitle("📥 تأكيد وإضافة التحميل")
                       .setView(box)
                       .setPositiveButton("ابدأ التحميل") { _, _ ->
                           val u = linkEt.text?.toString()?.trim().orEmpty()
@@ -3527,6 +3949,6 @@ jobs:
       - name: Upload NovaBrowser APK
         uses: actions/upload-artifact@v4
         with:
-          name: NovaBrowser_v2.0_APK
+          name: NovaBrowser_v2.1_APK
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 14

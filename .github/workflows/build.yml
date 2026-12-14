@@ -36,23 +36,14 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 4. Set up Android SDK & Tools
-        uses: android-actions/setup-android@v3
-
-      - name: 5. Install Android SDK 34 & Build Tools
+      - name: 4. Configure Pre-installed Android SDK 34
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          SDK_MGR=$(find /usr/local/lib/android/sdk/cmdline-tools -name "sdkmanager" | head -n 1)
+          echo "Using sdkmanager: $SDK_MGR"
+          yes | "$SDK_MGR" --sdk_root="$ANDROID_HOME" --licenses > /dev/null 2>&1 || true
+          yes | "$SDK_MGR" --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: 6. Bootstrap Gradle 8.7 Wrapper
-        run: |
-          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
-          unzip -q gradle-8.7-bin.zip
-          ./gradle-8.7/bin/gradle wrapper --gradle-version 8.7
-          rm -rf gradle-8.7 gradle-8.7-bin.zip
-          chmod +x gradlew
-
-      - name: 7. Create Project Directories & Release Keystore
+      - name: 5. Create Project Directories & Release Keystore
         run: |
           mkdir -p app/src/main/java/com/novabrowser/app/model
           mkdir -p app/src/main/java/com/novabrowser/app/db
@@ -76,7 +67,7 @@ jobs:
             -keypass nova123456 \
             -dname "CN=Nova Browser, OU=Mobile, O=Nova, L=City, S=State, C=US"
 
-      - name: 8. Generate Gradle Build Configuration
+      - name: 6. Generate Gradle Build Configuration
         run: |
           cat << 'EOF' > settings.gradle
           pluginManagement {
@@ -173,7 +164,12 @@ jobs:
           -keep class com.novabrowser.app.** { *; }
           EOF
 
-      - name: 9. Generate AndroidManifest & XML Configs
+      - name: 7. Generate Gradle 8.7 Wrapper
+        run: |
+          gradle wrapper --gradle-version 8.7
+          chmod +x gradlew
+
+      - name: 8. Generate AndroidManifest & XML Configs
         run: |
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -267,7 +263,7 @@ jobs:
           </network-security-config>
           EOF
 
-      - name: 10. Generate Resources (Values, Drawables & Adaptive Icons)
+      - name: 9. Generate Resources (Values, Drawables & Adaptive Icons)
         run: |
           cat << 'EOF' > app/src/main/res/values/colors.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -481,7 +477,7 @@ jobs:
           </vector>
           EOF
 
-      - name: 11. Generate XML Layouts
+      - name: 10. Generate XML Layouts
         run: |
           cat << 'EOF' > app/src/main/res/layout/activity_main.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -980,7 +976,7 @@ jobs:
           </LinearLayout>
           EOF
 
-      - name: 12. Generate Java Models, Database & Utilities
+      - name: 11. Generate Java Models, Database & Utilities
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/model/TabItem.java
           package com.novabrowser.app.model;
@@ -1329,7 +1325,7 @@ jobs:
           }
           EOF
 
-      - name: 13. Generate Multi-Threaded Download Service & Floating Video Service
+      - name: 12. Generate Multi-Threaded Download Service & Floating Video Service
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/service/DownloadService.java
           package com.novabrowser.app.service;
@@ -1815,7 +1811,7 @@ jobs:
           }
           EOF
 
-      - name: 14. Generate RecyclerView Adapters
+      - name: 13. Generate RecyclerView Adapters
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/adapter/DownloadAdapter.java
           package com.novabrowser.app.adapter;
@@ -1997,7 +1993,7 @@ jobs:
           }
           EOF
 
-      - name: 15. Generate MainActivity & DownloadManagerActivity
+      - name: 14. Generate MainActivity & DownloadManagerActivity
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/ui/DownloadManagerActivity.java
           package com.novabrowser.app.ui;
@@ -2837,25 +2833,25 @@ jobs:
           }
           EOF
 
-      - name: 16. Compile & Sign Debug and Release APKs
+      - name: 15. Compile & Sign Debug and Release APKs
         run: |
           ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - name: 17. Collect Output APKs
+      - name: 16. Collect Output APKs
         run: |
           mkdir -p output_apks
           cp app/build/outputs/apk/debug/app-debug.apk output_apks/NovaBrowser-debug.apk
           cp app/build/outputs/apk/release/app-release.apk output_apks/NovaBrowser-release.apk
           ls -lh output_apks/
 
-      - name: 18. Upload APKs to Actions Artifacts
+      - name: 17. Upload APKs to Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: NovaBrowser-APKs-${{ github.run_number }}
           path: output_apks/*.apk
           retention-days: 30
 
-      - name: 19. Publish Direct APK to GitHub Releases
+      - name: 18. Publish Direct APK to GitHub Releases
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:

@@ -16,9 +16,6 @@ permissions:
 
 env:
   GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
-  KEYSTORE_PASS: nova123456
-  KEY_ALIAS: novakey
-  KEY_PASS: nova123456
 
 jobs:
   build-nova-browser:
@@ -29,21 +26,33 @@ jobs:
       - name: 1. Checkout Repository
         uses: actions/checkout@v4
 
-      - name: 2. Set up JDK 17
+      - name: 2. Clean Old Leftover Project Files
+        run: |
+          rm -rf app gradle settings.gradle build.gradle gradle.properties gradlew gradlew.bat output_apks
+
+      - name: 3. Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: 3. Set up Android SDK & Tools
+      - name: 4. Set up Android SDK & Tools
         uses: android-actions/setup-android@v3
 
-      - name: 4. Install Android SDK 34 & Build Tools
+      - name: 5. Install Android SDK 34 & Build Tools
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
-      - name: 5. Create Project Directory Structure
+      - name: 6. Bootstrap Gradle 8.7 Wrapper
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q gradle-8.7-bin.zip
+          ./gradle-8.7/bin/gradle wrapper --gradle-version 8.7
+          rm -rf gradle-8.7 gradle-8.7-bin.zip
+          chmod +x gradlew
+
+      - name: 7. Create Project Directories & Release Keystore
         run: |
           mkdir -p app/src/main/java/com/novabrowser/app/model
           mkdir -p app/src/main/java/com/novabrowser/app/db
@@ -57,7 +66,17 @@ jobs:
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/xml
 
-      - name: 6. Generate Gradle Build Configuration
+          keytool -genkeypair -v \
+            -keystore app/release.keystore \
+            -alias novakey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass nova123456 \
+            -keypass nova123456 \
+            -dname "CN=Nova Browser, OU=Mobile, O=Nova, L=City, S=State, C=US"
+
+      - name: 8. Generate Gradle Build Configuration
         run: |
           cat << 'EOF' > settings.gradle
           pluginManagement {
@@ -108,8 +127,18 @@ jobs:
                   versionName "1.0.0"
               }
 
+              signingConfigs {
+                  release {
+                      storeFile file("release.keystore")
+                      storePassword "nova123456"
+                      keyAlias "novakey"
+                      keyPassword "nova123456"
+                  }
+              }
+
               buildTypes {
                   release {
+                      signingConfig signingConfigs.release
                       minifyEnabled false
                       proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
                   }
@@ -144,15 +173,7 @@ jobs:
           -keep class com.novabrowser.app.** { *; }
           EOF
 
-      - name: 7. Bootstrap Gradle 8.7 Wrapper
-        run: |
-          wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
-          unzip -q gradle-8.7-bin.zip
-          ./gradle-8.7/bin/gradle wrapper --gradle-version 8.7
-          rm -rf gradle-8.7 gradle-8.7-bin.zip
-          chmod +x gradlew
-
-      - name: 8. Generate AndroidManifest & XML Configs
+      - name: 9. Generate AndroidManifest & XML Configs
         run: |
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -246,7 +267,7 @@ jobs:
           </network-security-config>
           EOF
 
-      - name: 9. Generate Resources (Values, Drawables & Adaptive Icons)
+      - name: 10. Generate Resources (Values, Drawables & Adaptive Icons)
         run: |
           cat << 'EOF' > app/src/main/res/values/colors.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -460,7 +481,7 @@ jobs:
           </vector>
           EOF
 
-      - name: 10. Generate XML Layouts
+      - name: 11. Generate XML Layouts
         run: |
           cat << 'EOF' > app/src/main/res/layout/activity_main.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -469,7 +490,6 @@ jobs:
               android:layout_height="match_parent"
               android:background="@color/bg_primary">
 
-              <!-- Top Browser Bar -->
               <LinearLayout
                   android:id="@+id/topBar"
                   android:layout_width="match_parent"
@@ -521,7 +541,6 @@ jobs:
                       android:src="@drawable/ic_download" />
               </LinearLayout>
 
-              <!-- Loading Progress Bar -->
               <ProgressBar
                   android:id="@+id/progressBar"
                   style="?android:attr/progressBarStyleHorizontal"
@@ -532,7 +551,6 @@ jobs:
                   android:progressDrawable="@android:drawable/progress_horizontal"
                   android:visibility="gone" />
 
-              <!-- Find in Page Bar -->
               <LinearLayout
                   android:id="@+id/findBar"
                   android:layout_width="match_parent"
@@ -581,7 +599,6 @@ jobs:
                       android:src="@drawable/ic_close" />
               </LinearLayout>
 
-              <!-- WebView Container -->
               <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
                   android:id="@+id/swipeRefresh"
                   android:layout_width="match_parent"
@@ -595,7 +612,6 @@ jobs:
                       android:layout_height="match_parent" />
               </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-              <!-- Smart Media Sniffer Floating Button -->
               <Button
                   android:id="@+id/btnSniffedMedia"
                   android:layout_width="wrap_content"
@@ -610,7 +626,6 @@ jobs:
                   android:textStyle="bold"
                   android:visibility="gone" />
 
-              <!-- Bottom Navigation Bar -->
               <LinearLayout
                   android:id="@+id/bottomBar"
                   android:layout_width="match_parent"
@@ -683,7 +698,6 @@ jobs:
               android:background="@color/bg_primary"
               android:orientation="vertical">
 
-              <!-- Header -->
               <LinearLayout
                   android:layout_width="match_parent"
                   android:layout_height="56dp"
@@ -717,7 +731,6 @@ jobs:
                       android:src="@drawable/ic_add" />
               </LinearLayout>
 
-              <!-- Global Controls Bar (Threads, Speed Limit, Auto-Stop Timer) -->
               <LinearLayout
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
@@ -967,7 +980,7 @@ jobs:
           </LinearLayout>
           EOF
 
-      - name: 11. Generate Java Models, Database & Utilities
+      - name: 12. Generate Java Models, Database & Utilities
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/model/TabItem.java
           package com.novabrowser.app.model;
@@ -1270,7 +1283,6 @@ jobs:
           package com.novabrowser.app.utils;
 
           import android.content.Context;
-          import android.content.SharedPreferences;
 
           public class ProxyHelper {
               private static final String PREFS = "nova_proxy_prefs";
@@ -1317,7 +1329,7 @@ jobs:
           }
           EOF
 
-      - name: 12. Generate Multi-Threaded Download Service & Floating Video Service
+      - name: 13. Generate Multi-Threaded Download Service & Floating Video Service
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/service/DownloadService.java
           package com.novabrowser.app.service;
@@ -1803,7 +1815,7 @@ jobs:
           }
           EOF
 
-      - name: 13. Generate RecyclerView Adapters
+      - name: 14. Generate RecyclerView Adapters
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/adapter/DownloadAdapter.java
           package com.novabrowser.app.adapter;
@@ -1985,7 +1997,7 @@ jobs:
           }
           EOF
 
-      - name: 14. Generate MainActivity & DownloadManagerActivity
+      - name: 15. Generate MainActivity & DownloadManagerActivity
         run: |
           cat << 'EOF' > app/src/main/java/com/novabrowser/app/ui/DownloadManagerActivity.java
           package com.novabrowser.app.ui;
@@ -2825,50 +2837,30 @@ jobs:
           }
           EOF
 
-      - name: 15. Compile Debug & Release APKs
+      - name: 16. Compile & Sign Debug and Release APKs
         run: |
           ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - name: 16. Sign Release APK & Package Outputs
+      - name: 17. Collect Output APKs
         run: |
           mkdir -p output_apks
           cp app/build/outputs/apk/debug/app-debug.apk output_apks/NovaBrowser-debug.apk
-
-          UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          keytool -genkeypair -v \
-            -keystore release.keystore \
-            -alias "$KEY_ALIAS" \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass "$KEYSTORE_PASS" \
-            -keypass "$KEY_PASS" \
-            -dname "CN=Nova Browser, OU=Mobile, O=Nova, L=City, S=State, C=US"
-
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          "$BUILD_TOOLS_DIR/zipalign" -v -p 4 "$UNSIGNED_APK" aligned-release.apk
-          "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks release.keystore \
-            --ks-pass "pass:$KEYSTORE_PASS" \
-            --ks-key-alias "$KEY_ALIAS" \
-            --key-pass "pass:$KEY_PASS" \
-            --out output_apks/NovaBrowser-release-signed.apk \
-            aligned-release.apk
-
+          cp app/build/outputs/apk/release/app-release.apk output_apks/NovaBrowser-release.apk
           ls -lh output_apks/
 
-      - name: 17. Upload APKs to Actions Artifacts
+      - name: 18. Upload APKs to Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: NovaBrowser-APKs-${{ github.run_number }}
           path: output_apks/*.apk
           retention-days: 30
 
-      - name: 18. Publish Direct APK to GitHub Releases
+      - name: 19. Publish Direct APK to GitHub Releases
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.release_tag || format('nova-build-{0}', github.run_number) }}
-          name: Nova Browser Build #${{ github.run_number }}
+          name: Nova Browser Build
           files: output_apks/*.apk
           draft: false
           prerelease: false

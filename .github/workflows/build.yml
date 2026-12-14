@@ -1,4 +1,4 @@
-name: Build NovaBrowser APK
+name: Build NovaBrowser v2.0 APK
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Generate NovaBrowser Project Files
+      - name: Generate NovaBrowser v2.0 Project Files
         run: |
           mkdir -p app/src/main/java/com/novabrowser/app
           mkdir -p app/src/main/res/values
@@ -88,8 +88,8 @@ jobs:
                   applicationId = "com.novabrowser.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "2.0"
               }
 
               signingConfigs {
@@ -253,7 +253,6 @@ jobs:
 
           import android.content.Context
           import android.content.Intent
-          import android.net.Uri
           import android.os.Handler
           import android.os.Looper
           import android.provider.Settings
@@ -904,6 +903,39 @@ jobs:
               const val STATUS_COMPLETED = 3
               const val STATUS_FAILED = 4
 
+              const val PRIORITY_LOW = 0
+              const val PRIORITY_NORMAL = 1
+              const val PRIORITY_HIGH = 2
+
+              class RateLimiter(@Volatile var kbps: Int = 0) {
+                  private var tokens = 65536.0
+                  private var lastNs = System.nanoTime()
+
+                  fun acquire(bytes: Int, cancelFlag: AtomicBoolean) {
+                      val limit = kbps
+                      if (limit <= 0 || bytes <= 0) return
+                      val rateBps = limit * 1024.0
+                      var sleepMs = 0L
+                      synchronized(this) {
+                          val now = System.nanoTime()
+                          val elapsed = (now - lastNs).coerceAtLeast(0L) / 1_000_000_000.0
+                          val cap = (rateBps * 0.5).coerceAtLeast(16384.0)
+                          tokens = (tokens + elapsed * rateBps).coerceAtMost(cap)
+                          lastNs = now
+                          tokens -= bytes
+                          if (tokens < 0.0) {
+                              sleepMs = (((-tokens) / rateBps) * 1000.0).toLong().coerceIn(1L, 1000L)
+                          }
+                      }
+                      var rem = sleepMs
+                      while (rem > 0L && !cancelFlag.get()) {
+                          val step = minOf(rem, 50L)
+                          try { Thread.sleep(step) } catch (_: InterruptedException) { break }
+                          rem -= step
+                      }
+                  }
+              }
+
               data class DownloadItem(
                   val id: String = UUID.randomUUID().toString().take(8),
                   @Volatile var fileName: String,
@@ -917,6 +949,8 @@ jobs:
                   @Volatile var saveTreeUri: String = "",
                   @Volatile var saveLabel: String = "Download/NovaBrowser",
                   @Volatile var segments: Int = 8,
+                  @Volatile var priority: Int = PRIORITY_NORMAL,
+                  @Volatile var speedLimitKbps: Int = 0,
                   @Volatile var status: Int = STATUS_QUEUED,
                   @Volatile var totalBytes: Long = -1L,
                   @Volatile var downloadedBytes: Long = 0L,
@@ -925,8 +959,12 @@ jobs:
                   @Volatile var errorMsg: String = "",
                   @Volatile var completedUri: String = "",
                   @Volatile var createdAt: Long = System.currentTimeMillis(),
-                  @Transient var cancelFlag: AtomicBoolean = AtomicBoolean(false)
+                  @Transient var cancelFlag: AtomicBoolean = AtomicBoolean(false),
+                  @Transient var limiter: RateLimiter = RateLimiter(0)
               ) {
+                  init {
+                      limiter.kbps = speedLimitKbps
+                  }
                   private fun workDir(ctx: Context): File {
                       val d = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "nova_parts")
                       if (!d.exists()) d.mkdirs()
@@ -943,7 +981,18 @@ jobs:
               private val mainHandler = Handler(Looper.getMainLooper())
               @Volatile private var appCtx: Context? = null
               @Volatile private var initialized = false
+
               @Volatile var maxConcurrent = 2
+                  private set
+              @Volatile var defaultSegments = 8
+                  private set
+              @Volatile var globalSpeedLimitKbps = 0
+                  private set
+              val globalLimiter = RateLimiter(0)
+
+              @Volatile var autoStopEndAtMs: Long = 0L
+                  private set
+              private var autoStopRunnable: Runnable? = null
 
               private const val PREFS = "novabrowser_prefs"
               private const val QUEUE_FILE = "nova_downloads_v1.json"
@@ -952,8 +1001,61 @@ jobs:
                   appCtx = ctx.applicationContext
                   if (!initialized) {
                       initialized = true
+                      val p = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                      maxConcurrent = p.getInt("max_concurrent", 2).coerceIn(1, 5)
+                      defaultSegments = p.getInt("default_segments", 8).coerceIn(1, 16)
+                      globalSpeedLimitKbps = p.getInt("global_speed_kbps", 0).coerceAtLeast(0)
+                      globalLimiter.kbps = globalSpeedLimitKbps
                       loadQueue(ctx.applicationContext)
                   }
+              }
+
+              fun setMaxConcurrentTasks(ctx: Context, count: Int) {
+                  maxConcurrent = count.coerceIn(1, 5)
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("max_concurrent", maxConcurrent).apply()
+                  scheduleNext()
+              }
+
+              fun setDefaultSegmentsCount(ctx: Context, segs: Int) {
+                  defaultSegments = segs.coerceIn(1, 16)
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("default_segments", defaultSegments).apply()
+              }
+
+              fun setGlobalSpeedLimit(ctx: Context, kbps: Int) {
+                  globalSpeedLimitKbps = kbps.coerceAtLeast(0)
+                  globalLimiter.kbps = globalSpeedLimitKbps
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("global_speed_kbps", globalSpeedLimitKbps).apply()
+              }
+
+              fun startAutoStopTimer(minutes: Int) {
+                  cancelAutoStopTimer()
+                  if (minutes <= 0) return
+                  autoStopEndAtMs = SystemClock.elapsedRealtime() + minutes * 60_000L
+                  val r = Runnable {
+                      autoStopEndAtMs = 0L
+                      autoStopRunnable = null
+                      pauseAll()
+                      appCtx?.let { c ->
+                          Toast.makeText(c, "⏱ انتهى المؤقت: تم إيقاف جميع التحميلات تلقائياً", Toast.LENGTH_LONG).show()
+                      }
+                  }
+                  autoStopRunnable = r
+                  mainHandler.postDelayed(r, minutes * 60_000L)
+              }
+
+              fun cancelAutoStopTimer() {
+                  autoStopRunnable?.let { mainHandler.removeCallbacks(it) }
+                  autoStopRunnable = null
+                  autoStopEndAtMs = 0L
+              }
+
+              fun getAutoStopRemainingText(): String {
+                  val rem = autoStopEndAtMs - SystemClock.elapsedRealtime()
+                  if (rem <= 0L) return ""
+                  val totalSec = rem / 1000L
+                  val m = totalSec / 60L
+                  val s = totalSec % 60L
+                  return String.format(Locale.US, "%02d:%02d", m, s)
               }
 
               fun getSaveLabel(ctx: Context): String {
@@ -966,6 +1068,12 @@ jobs:
                   }
               }
 
+              fun priorityLabel(p: Int): String = when (p) {
+                  PRIORITY_HIGH -> "عالية 🔴"
+                  PRIORITY_LOW -> "منخفضة ⚪"
+                  else -> "عادية 🔵"
+              }
+
               fun enqueue(
                   ctx: Context,
                   fileName: String,
@@ -975,10 +1083,23 @@ jobs:
                   audioUrl: String = "",
                   ytVideoId: String = "",
                   ytQuality: String = "",
-                  segments: Int = 8
+                  segments: Int = defaultSegments,
+                  priority: Int = PRIORITY_NORMAL,
+                  speedLimitKbps: Int = 0,
+                  customSaveMode: String? = null,
+                  customTreeUri: String? = null,
+                  customSaveLabel: String? = null
               ): DownloadItem {
                   init(ctx)
                   val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                  val sMode = customSaveMode ?: (p.getString("save_mode", "DOWNLOADS") ?: "DOWNLOADS")
+                  val sTree = customTreeUri ?: p.getString("save_tree_uri", "").orEmpty()
+                  val sLabel = customSaveLabel ?: when (sMode) {
+                      "SAF" -> if (sTree.isNotBlank()) (customSaveLabel ?: p.getString("save_tree_label", "مجلد مخصص") ?: "مجلد مخصص") else "Download/NovaBrowser"
+                      "MOVIES" -> "Movies/NovaBrowser"
+                      "MUSIC" -> "Music/NovaBrowser"
+                      else -> "Download/NovaBrowser"
+                  }
                   val item = DownloadItem(
                       fileName = sanitizeName(fileName),
                       url = url,
@@ -987,16 +1108,37 @@ jobs:
                       mimeType = mimeType.ifBlank { "application/octet-stream" },
                       ytVideoId = ytVideoId,
                       ytQuality = ytQuality,
-                      saveMode = p.getString("save_mode", "DOWNLOADS") ?: "DOWNLOADS",
-                      saveTreeUri = p.getString("save_tree_uri", "").orEmpty(),
-                      saveLabel = getSaveLabel(ctx),
+                      saveMode = sMode,
+                      saveTreeUri = sTree,
+                      saveLabel = sLabel,
                       segments = segments.coerceIn(1, 16),
+                      priority = priority.coerceIn(PRIORITY_LOW, PRIORITY_HIGH),
+                      speedLimitKbps = speedLimitKbps.coerceAtLeast(0),
                       status = STATUS_QUEUED
                   )
+                  item.limiter.kbps = item.speedLimitKbps
                   items.add(0, item)
                   saveQueue()
                   scheduleNext()
                   return item
+              }
+
+              fun updateItemSettings(item: DownloadItem, newPriority: Int, newSegments: Int, newSpeedKbps: Int) {
+                  val clampedSegs = newSegments.coerceIn(1, 16)
+                  val segChanged = item.segments != clampedSegs
+                  item.priority = newPriority.coerceIn(PRIORITY_LOW, PRIORITY_HIGH)
+                  item.segments = clampedSegs
+                  item.speedLimitKbps = newSpeedKbps.coerceAtLeast(0)
+                  item.limiter.kbps = item.speedLimitKbps
+                  saveQueue()
+                  if (segChanged && item.status == STATUS_DOWNLOADING) {
+                      item.cancelFlag.set(true)
+                      mainHandler.postDelayed({
+                          if (item.status != STATUS_COMPLETED) resume(item)
+                      }, 350L)
+                  } else {
+                      scheduleNext()
+                  }
               }
 
               fun pause(item: DownloadItem) {
@@ -1010,12 +1152,37 @@ jobs:
                   scheduleNext()
               }
 
+              fun pauseAll() {
+                  for (it in items) {
+                      if (it.status == STATUS_DOWNLOADING || it.status == STATUS_QUEUED) {
+                          it.cancelFlag.set(true)
+                          it.status = STATUS_PAUSED
+                          it.speedBps = 0L
+                          it.statusNote = ""
+                      }
+                  }
+                  saveQueue()
+              }
+
               fun resume(item: DownloadItem) {
                   if (item.status == STATUS_COMPLETED) return
                   item.cancelFlag.set(false)
                   item.errorMsg = ""
                   item.statusNote = ""
                   item.status = STATUS_QUEUED
+                  saveQueue()
+                  scheduleNext()
+              }
+
+              fun resumeAll() {
+                  for (it in items) {
+                      if (it.status == STATUS_PAUSED || it.status == STATUS_FAILED) {
+                          it.cancelFlag.set(false)
+                          it.errorMsg = ""
+                          it.statusNote = ""
+                          it.status = STATUS_QUEUED
+                      }
+                  }
                   saveQueue()
                   scheduleNext()
               }
@@ -1038,7 +1205,11 @@ jobs:
                   val ctx = appCtx ?: return
                   val active = items.count { it.status == STATUS_DOWNLOADING }
                   if (active >= maxConcurrent) return
-                  for (it in items.filter { it.status == STATUS_QUEUED }.take(maxConcurrent - active)) {
+                  val nextBatch = items
+                      .filter { it.status == STATUS_QUEUED }
+                      .sortedWith(compareByDescending<DownloadItem> { it.priority }.thenBy { it.createdAt })
+                      .take(maxConcurrent - active)
+                  for (it in nextBatch) {
                       it.status = STATUS_DOWNLOADING
                       it.cancelFlag.set(false)
                       it.errorMsg = ""
@@ -1247,6 +1418,8 @@ jobs:
                                               cur += n
                                               curs[idx] = cur
                                               done.addAndGet(n.toLong())
+                                              item.limiter.acquire(n, item.cancelFlag)
+                                              globalLimiter.acquire(n, item.cancelFlag)
                                           }
                                       }
                                   }
@@ -1308,6 +1481,8 @@ jobs:
                                   spB = 0L
                                   spT = now
                               }
+                              item.limiter.acquire(n, item.cancelFlag)
+                              globalLimiter.acquire(n, item.cancelFlag)
                           }
                       }
                   }
@@ -1439,9 +1614,11 @@ jobs:
                                   .put("userAgent", t.userAgent).put("mimeType", t.mimeType).put("ytVideoId", t.ytVideoId)
                                   .put("ytQuality", t.ytQuality).put("saveMode", t.saveMode).put("saveTreeUri", t.saveTreeUri)
                                   .put("saveLabel", t.saveLabel).put("segments", t.segments)
+                                  .put("priority", t.priority).put("speedLimitKbps", t.speedLimitKbps)
                                   .put("status", if (t.status == STATUS_DOWNLOADING) STATUS_PAUSED else t.status)
                                   .put("totalBytes", t.totalBytes).put("downloadedBytes", t.downloadedBytes)
                                   .put("errorMsg", t.errorMsg).put("completedUri", t.completedUri)
+                                  .put("createdAt", t.createdAt)
                           )
                       }
                       File(ctx.filesDir, QUEUE_FILE).writeText(arr.toString())
@@ -1456,27 +1633,33 @@ jobs:
                       items.clear()
                       for (i in 0 until arr.length()) {
                           val o = arr.optJSONObject(i) ?: continue
-                          items.add(
-                              DownloadItem(
-                                  id = o.optString("id", UUID.randomUUID().toString().take(8)),
-                                  fileName = o.optString("fileName", "file.mp4"),
-                                  url = o.optString("url", ""),
-                                  audioUrl = o.optString("audioUrl", ""),
-                                  userAgent = o.optString("userAgent", MainActivity.CHROME_UA),
-                                  mimeType = o.optString("mimeType", "application/octet-stream"),
-                                  ytVideoId = o.optString("ytVideoId", ""),
-                                  ytQuality = o.optString("ytQuality", ""),
-                                  saveMode = o.optString("saveMode", "DOWNLOADS"),
-                                  saveTreeUri = o.optString("saveTreeUri", ""),
-                                  saveLabel = o.optString("saveLabel", "Download/NovaBrowser"),
-                                  segments = o.optInt("segments", 8),
-                                  status = o.optInt("status", STATUS_PAUSED),
-                                  totalBytes = o.optLong("totalBytes", -1L),
-                                  downloadedBytes = o.optLong("downloadedBytes", 0L),
-                                  errorMsg = o.optString("errorMsg", ""),
-                                  completedUri = o.optString("completedUri", "")
-                              )
+                          val sp = o.optInt("speedLimitKbps", 0).coerceAtLeast(0)
+                          val rawSt = o.optInt("status", STATUS_PAUSED)
+                          val safeSt = if (rawSt == STATUS_DOWNLOADING || rawSt == STATUS_QUEUED) STATUS_PAUSED else rawSt
+                          val loaded = DownloadItem(
+                              id = o.optString("id", UUID.randomUUID().toString().take(8)),
+                              fileName = o.optString("fileName", "file.mp4"),
+                              url = o.optString("url", ""),
+                              audioUrl = o.optString("audioUrl", ""),
+                              userAgent = o.optString("userAgent", MainActivity.CHROME_UA),
+                              mimeType = o.optString("mimeType", "application/octet-stream"),
+                              ytVideoId = o.optString("ytVideoId", ""),
+                              ytQuality = o.optString("ytQuality", ""),
+                              saveMode = o.optString("saveMode", "DOWNLOADS"),
+                              saveTreeUri = o.optString("saveTreeUri", ""),
+                              saveLabel = o.optString("saveLabel", "Download/NovaBrowser"),
+                              segments = o.optInt("segments", 8).coerceIn(1, 16),
+                              priority = o.optInt("priority", PRIORITY_NORMAL).coerceIn(PRIORITY_LOW, PRIORITY_HIGH),
+                              speedLimitKbps = sp,
+                              status = safeSt,
+                              totalBytes = o.optLong("totalBytes", -1L),
+                              downloadedBytes = o.optLong("downloadedBytes", 0L),
+                              errorMsg = o.optString("errorMsg", ""),
+                              completedUri = o.optString("completedUri", ""),
+                              createdAt = o.optLong("createdAt", System.currentTimeMillis())
                           )
+                          loaded.limiter.kbps = sp
+                          items.add(loaded)
                       }
                   }
               }
@@ -1601,7 +1784,7 @@ jobs:
               private var customView: View? = null
               private var customCallback: WebChromeClient.CustomViewCallback? = null
               private var adBlockEnabled = true
-              private var pendingFolderCb: ((String) -> Unit)? = null
+              private var pendingSafCallback: ((String, String) -> Unit)? = null
 
               private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                   if (uri != null) {
@@ -1614,13 +1797,18 @@ jobs:
                       val label = runCatching {
                           DocumentsContract.getTreeDocumentId(uri).substringAfter(':')
                       }.getOrDefault("مجلد مخصص")
-                      getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE).edit()
-                          .putString("save_mode", "SAF")
-                          .putString("save_tree_uri", uri.toString())
-                          .putString("save_tree_label", label)
-                          .apply()
-                      pendingFolderCb?.invoke(label)
-                      Toast.makeText(this, "تم تعيين مجلد الحفظ: $label", Toast.LENGTH_SHORT).show()
+                      val cb = pendingSafCallback
+                      pendingSafCallback = null
+                      if (cb != null) {
+                          cb(uri.toString(), label)
+                      } else {
+                          getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE).edit()
+                              .putString("save_mode", "SAF")
+                              .putString("save_tree_uri", uri.toString())
+                              .putString("save_tree_label", label)
+                              .apply()
+                          Toast.makeText(this, "تم تعيين مجلد الحفظ: $label", Toast.LENGTH_SHORT).show()
+                      }
                   }
               }
 
@@ -2210,7 +2398,7 @@ jobs:
                       val cleanMime = mime.orEmpty().ifBlank { "application/octet-stream" }
                       val fn = URLUtil.guessFileName(url, disp, cleanMime)
                       DownloadEngine.enqueue(this, fn, url, ua, cleanMime)
-                      Toast.makeText(this, "📥 بدأ التحميل: $fn", Toast.LENGTH_SHORT).show()
+                      Toast.makeText(this, "📥 بدأ التحميل تلقائياً: $fn", Toast.LENGTH_SHORT).show()
                   }
 
                   wv.webChromeClient = object : WebChromeClient() {
@@ -2485,7 +2673,7 @@ jobs:
                               audioUrl = chosen.audioUrl,
                               ytVideoId = videoId,
                               ytQuality = chosen.quality,
-                              segments = 8
+                              segments = DownloadEngine.defaultSegments
                           )
                           dlg.dismiss()
                           Toast.makeText(this@MainActivity, "📥 بدأت إضافة الفيديو إلى مدير التحميلات", Toast.LENGTH_SHORT).show()
@@ -2550,7 +2738,7 @@ jobs:
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       layoutDirection = View.LAYOUT_DIRECTION_RTL
-                      setPadding(dp(16), dp(16), dp(16), dp(14))
+                      setPadding(dp(14), dp(14), dp(14), dp(12))
                       background = GradientDrawable().apply {
                           setColor(Color.parseColor("#111622"))
                           cornerRadius = dp(16).toFloat()
@@ -2562,9 +2750,9 @@ jobs:
                       gravity = Gravity.CENTER_VERTICAL
                   }
                   header.addView(TextView(this).apply {
-                      text = "☁️ مدير التحميلات (1DM+ Engine)"
+                      text = "☁️ مدير التحميلات والسرعة"
                       setTextColor(Color.WHITE)
-                      textSize = 16.5f
+                      textSize = 16f
                       setTypeface(null, Typeface.BOLD)
                       layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
                   })
@@ -2573,44 +2761,115 @@ jobs:
                       setTextColor(Color.WHITE)
                       textSize = 12f
                       setTypeface(null, Typeface.BOLD)
-                      setPadding(dp(10), dp(6), dp(10), dp(6))
+                      setPadding(dp(11), dp(6), dp(11), dp(6))
                       background = GradientDrawable().apply {
                           setColor(Color.parseColor("#2563EB"))
                           cornerRadius = dp(8).toFloat()
                       }
-                      layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
                       setOnClickListener { showAddDirectLinkDialog() }
                   }
                   header.addView(addUrlBtn)
                   root.addView(header)
 
+                  val batchRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setPadding(0, dp(8), 0, dp(4))
+                  }
+                  fun pillControl(bg: String, flex: Float = 1f, onClick: (TextView) -> Unit): TextView = TextView(this).apply {
+                      setTextColor(Color.WHITE)
+                      textSize = 11f
+                      setTypeface(null, Typeface.BOLD)
+                      gravity = Gravity.CENTER
+                      maxLines = 1
+                      ellipsize = TextUtils.TruncateAt.END
+                      setPadding(dp(6), dp(7), dp(6), dp(7))
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor(bg))
+                          cornerRadius = dp(8).toFloat()
+                      }
+                      layoutParams = LinearLayout.LayoutParams(0, -2, flex).apply { setMargins(dp(2), 0, dp(2), 0) }
+                      setOnClickListener { onClick(this) }
+                  }
+
+                  val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  lateinit var renderItemsFn: () -> Unit
+
+                  val pauseAllBtn = pillControl("#9A3412") {
+                      DownloadEngine.pauseAll()
+                      renderItemsFn()
+                      Toast.makeText(this, "⏸ تم إيقاف جميع التحميلات مؤقتاً", Toast.LENGTH_SHORT).show()
+                  }.apply { text = "⏸ إيقاف الكل" }
+
+                  val resumeAllBtn = pillControl("#15803D") {
+                      DownloadEngine.resumeAll()
+                      renderItemsFn()
+                      Toast.makeText(this, "▶ تم استئناف جميع التحميلات", Toast.LENGTH_SHORT).show()
+                  }.apply { text = "▶ استئناف الكل" }
+
+                  val timerBtn = pillControl("#312E81") {
+                      showAutoStopTimerDialog()
+                  }.apply { text = "⏱ المؤقت" }
+
+                  batchRow.addView(pauseAllBtn)
+                  batchRow.addView(resumeAllBtn)
+                  batchRow.addView(timerBtn)
+                  root.addView(batchRow)
+
+                  val globalCtrlRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      setPadding(0, dp(2), 0, dp(6))
+                  }
+                  val globalSpeedBtn = pillControl("#1E293B") { btn ->
+                      showGlobalSpeedDialog {
+                          btn.text = if (DownloadEngine.globalSpeedLimitKbps > 0) "⚡ عام: ${DownloadEngine.globalSpeedLimitKbps} KB/s" else "⚡ عام: غير محدود"
+                      }
+                  }.apply {
+                      text = if (DownloadEngine.globalSpeedLimitKbps > 0) "⚡ عام: ${DownloadEngine.globalSpeedLimitKbps} KB/s" else "⚡ عام: غير محدود"
+                  }
+
+                  val concurrentBtn = pillControl("#1E293B") { btn ->
+                      val opts = arrayOf("1 تحميل متزامن", "2 تحميلات متزامنة", "3 تحميلات متزامنة", "4 تحميلات متزامنة", "5 تحميلات متزامنة")
+                      AlertDialog.Builder(this).setTitle("الحد الأقصى للتحميلات المتزامنة (1–5)").setItems(opts) { _, w ->
+                          DownloadEngine.setMaxConcurrentTasks(this, w + 1)
+                          btn.text = "🔀 المتزامن: ${DownloadEngine.maxConcurrent}"
+                      }.show()
+                  }.apply {
+                      text = "🔀 المتزامن: ${DownloadEngine.maxConcurrent}"
+                  }
+
+                  globalCtrlRow.addView(globalSpeedBtn)
+                  globalCtrlRow.addView(concurrentBtn)
+                  root.addView(globalCtrlRow)
+
                   val folderTv = TextView(this).apply {
-                      text = "📁 مجلد الحفظ: ${DownloadEngine.getSaveLabel(this@MainActivity)}"
+                      text = "📁 المجلد الافتراضي: ${DownloadEngine.getSaveLabel(this@MainActivity)}"
                       setTextColor(Color.parseColor("#60A5FA"))
-                      textSize = 12f
-                      setPadding(0, dp(8), 0, dp(8))
+                      textSize = 11.5f
+                      setPadding(dp(2), dp(2), dp(2), dp(8))
                       setOnClickListener {
                           val opts = arrayOf("التنزيلات (Download/NovaBrowser)", "الفيديوهات (Movies/NovaBrowser)", "الصوتيات (Music/NovaBrowser)", "اختر مجلداً مخصصاً 📂")
                           val p = getSharedPreferences("novabrowser_prefs", Context.MODE_PRIVATE)
-                          AlertDialog.Builder(this@MainActivity).setTitle("اختر مكان الحفظ").setItems(opts) { _, w ->
+                          AlertDialog.Builder(this@MainActivity).setTitle("اختر مجلد الحفظ الافتراضي").setItems(opts) { _, w ->
                               when (w) {
                                   0 -> p.edit().putString("save_mode", "DOWNLOADS").apply()
                                   1 -> p.edit().putString("save_mode", "MOVIES").apply()
                                   2 -> p.edit().putString("save_mode", "MUSIC").apply()
                                   3 -> {
-                                      pendingFolderCb = { text = "📁 مجلد الحفظ: $it" }
+                                      pendingSafCallback = { uriStr, label ->
+                                          p.edit().putString("save_mode", "SAF").putString("save_tree_uri", uriStr).putString("save_tree_label", label).apply()
+                                          text = "📁 المجلد الافتراضي: $label"
+                                      }
                                       folderPicker.launch(null)
                                   }
                               }
-                              text = "📁 مجلد الحفظ: ${DownloadEngine.getSaveLabel(this@MainActivity)}"
+                              text = "📁 المجلد الافتراضي: ${DownloadEngine.getSaveLabel(this@MainActivity)}"
                           }.show()
                       }
                   }
                   root.addView(folderTv)
 
-                  val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                   val scroll = ScrollView(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(-1, dp(360))
+                      layoutParams = LinearLayout.LayoutParams(-1, dp(330))
                       addView(listCol)
                   }
                   root.addView(scroll)
@@ -2618,125 +2877,365 @@ jobs:
                   val dlg = AlertDialog.Builder(this).setView(root).create()
                   dlg.window?.setBackgroundDrawableResource(android.R.color.transparent)
 
-                  fun renderItems() {
+                  renderItemsFn = {
+                      val remTxt = DownloadEngine.getAutoStopRemainingText()
+                      timerBtn.text = if (remTxt.isNotEmpty()) "⏱ $remTxt" else "⏱ المؤقت"
+                      globalSpeedBtn.text = if (DownloadEngine.globalSpeedLimitKbps > 0) "⚡ عام: ${DownloadEngine.globalSpeedLimitKbps} KB/s" else "⚡ عام: غير محدود"
+                      concurrentBtn.text = "🔀 المتزامن: ${DownloadEngine.maxConcurrent}"
+
                       listCol.removeAllViews()
                       if (DownloadEngine.items.isEmpty()) {
                           listCol.addView(TextView(this@MainActivity).apply {
-                              text = "لا توجد تحميلات حالياً.\nاضغط (+ رابط) بالأعلى أو تصفح يوتيوب والمواقع."
+                              text = "لا توجد تحميلات حالياً.\nاضغط (+ رابط) بالأعلى أو اضغط على أي رابط تحميل في المتصفح."
                               setTextColor(Color.parseColor("#94A3B8"))
                               gravity = Gravity.CENTER
-                              setPadding(0, dp(40), 0, dp(40))
+                              setPadding(0, dp(36), 0, dp(36))
                           })
-                          return
-                      }
-                      for (item in DownloadEngine.items) {
-                          val card = LinearLayout(this@MainActivity).apply {
-                              orientation = LinearLayout.VERTICAL
-                              setPadding(dp(10), dp(9), dp(10), dp(9))
-                              background = GradientDrawable().apply {
-                                  setColor(Color.parseColor("#1B2336"))
-                                  cornerRadius = dp(10).toFloat()
+                      } else {
+                          for (item in DownloadEngine.items) {
+                              val card = LinearLayout(this@MainActivity).apply {
+                                  orientation = LinearLayout.VERTICAL
+                                  setPadding(dp(10), dp(9), dp(10), dp(9))
+                                  background = GradientDrawable().apply {
+                                      setColor(Color.parseColor("#1B2336"))
+                                      cornerRadius = dp(10).toFloat()
+                                  }
+                                  layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
                               }
-                              layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-                          }
-                          card.addView(TextView(this@MainActivity).apply {
-                              text = item.fileName
-                              setTextColor(Color.WHITE)
-                              textSize = 13f
-                              setTypeface(null, Typeface.BOLD)
-                              maxLines = 2
-                              ellipsize = TextUtils.TruncateAt.END
-                          })
-                          val pb = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
-                              max = 100
-                              progress = when {
-                                  item.status == DownloadEngine.STATUS_COMPLETED -> 100
-                                  item.totalBytes > 0L -> ((item.downloadedBytes * 100L) / item.totalBytes).toInt().coerceIn(0, 100)
-                                  else -> 0
+                              val topInfoRow = LinearLayout(this@MainActivity).apply {
+                                  orientation = LinearLayout.HORIZONTAL
+                                  gravity = Gravity.CENTER_VERTICAL
                               }
-                              layoutParams = LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(6); bottomMargin = dp(4) }
-                          }
-                          card.addView(pb)
+                              topInfoRow.addView(TextView(this@MainActivity).apply {
+                                  text = item.fileName
+                                  setTextColor(Color.WHITE)
+                                  textSize = 13f
+                                  setTypeface(null, Typeface.BOLD)
+                                  maxLines = 2
+                                  ellipsize = TextUtils.TruncateAt.END
+                                  layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                              })
+                              topInfoRow.addView(TextView(this@MainActivity).apply {
+                                  text = DownloadEngine.priorityLabel(item.priority)
+                                  setTextColor(Color.parseColor("#E2E8F0"))
+                                  textSize = 10.5f
+                                  setPadding(dp(6), dp(2), dp(6), dp(2))
+                                  background = GradientDrawable().apply {
+                                      setColor(Color.parseColor("#27324A"))
+                                      cornerRadius = dp(6).toFloat()
+                                  }
+                              })
+                              card.addView(topInfoRow)
 
-                          val sz = if (item.totalBytes > 0L) "${DownloadEngine.fmtBytes(item.downloadedBytes)} / ${DownloadEngine.fmtBytes(item.totalBytes)}" else DownloadEngine.fmtBytes(item.downloadedBytes)
-                          val st = when (item.status) {
-                              DownloadEngine.STATUS_DOWNLOADING -> if (item.statusNote.isNotBlank()) item.statusNote else "⬇ ${DownloadEngine.fmtBytes(item.speedBps)}/ث • $sz"
-                              DownloadEngine.STATUS_QUEUED -> "⏳ في الانتظار..."
-                              DownloadEngine.STATUS_PAUSED -> "⏸ متوقف • $sz"
-                              DownloadEngine.STATUS_COMPLETED -> "✅ مكتمل • $sz"
-                              else -> "❌ فشل: ${item.errorMsg}"
-                          }
-                          card.addView(TextView(this@MainActivity).apply {
-                              text = st
-                              setTextColor(Color.parseColor("#CBD5E1"))
-                              textSize = 11.5f
-                          })
-
-                          val actRow = LinearLayout(this@MainActivity).apply {
-                              orientation = LinearLayout.HORIZONTAL
-                              setPadding(0, dp(6), 0, 0)
-                          }
-                          fun miniBtn(lbl: String, bg: String, click: () -> Unit): TextView = TextView(this@MainActivity).apply {
-                              text = lbl
-                              setTextColor(Color.WHITE)
-                              textSize = 11.5f
-                              gravity = Gravity.CENTER
-                              setPadding(dp(8), dp(6), dp(8), dp(6))
-                              background = GradientDrawable().apply {
-                                  setColor(Color.parseColor(bg))
-                                  cornerRadius = dp(7).toFloat()
+                              val pb = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                                  max = 100
+                                  progress = when {
+                                      item.status == DownloadEngine.STATUS_COMPLETED -> 100
+                                      item.totalBytes > 0L -> ((item.downloadedBytes * 100L) / item.totalBytes).toInt().coerceIn(0, 100)
+                                      else -> 0
+                                  }
+                                  layoutParams = LinearLayout.LayoutParams(-1, dp(6)).apply { topMargin = dp(6); bottomMargin = dp(4) }
                               }
-                              layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
-                              setOnClickListener { click() }
-                          }
+                              card.addView(pb)
 
-                          when (item.status) {
-                              DownloadEngine.STATUS_DOWNLOADING, DownloadEngine.STATUS_QUEUED ->
-                                  actRow.addView(miniBtn("⏸ إيقاف", "#9A3412") { DownloadEngine.pause(item); renderItems() })
-                              DownloadEngine.STATUS_COMPLETED ->
-                                  actRow.addView(miniBtn("▶ فتح", "#15803D") {
-                                      runCatching {
-                                          startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                              setDataAndType(Uri.parse(item.completedUri), item.mimeType)
-                                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                          })
-                                      }.onFailure {
-                                          Toast.makeText(this@MainActivity, "محفوظ في ${item.saveLabel}", Toast.LENGTH_SHORT).show()
-                                      }
+                              val sz = if (item.totalBytes > 0L) "${DownloadEngine.fmtBytes(item.downloadedBytes)} / ${DownloadEngine.fmtBytes(item.totalBytes)}" else DownloadEngine.fmtBytes(item.downloadedBytes)
+                              val limTag = if (item.speedLimitKbps > 0) " • حد: ${item.speedLimitKbps} KB/s" else ""
+                              val metaTag = " • ${item.segments} مسار$limTag"
+                              val st = when (item.status) {
+                                  DownloadEngine.STATUS_DOWNLOADING -> if (item.statusNote.isNotBlank()) item.statusNote else "⬇ ${DownloadEngine.fmtBytes(item.speedBps)}/ث • $sz$metaTag"
+                                  DownloadEngine.STATUS_QUEUED -> "⏳ في الانتظار • $sz$metaTag"
+                                  DownloadEngine.STATUS_PAUSED -> "⏸ متوقف • $sz$metaTag"
+                                  DownloadEngine.STATUS_COMPLETED -> "✅ مكتمل • $sz (${item.saveLabel})"
+                                  else -> "❌ فشل: ${item.errorMsg}"
+                              }
+                              card.addView(TextView(this@MainActivity).apply {
+                                  text = st
+                                  setTextColor(Color.parseColor("#CBD5E1"))
+                                  textSize = 11f
+                              })
+
+                              val actRow = LinearLayout(this@MainActivity).apply {
+                                  orientation = LinearLayout.HORIZONTAL
+                                  setPadding(0, dp(6), 0, 0)
+                              }
+                              fun miniBtn(lbl: String, bg: String, click: () -> Unit): TextView = TextView(this@MainActivity).apply {
+                                  text = lbl
+                                  setTextColor(Color.WHITE)
+                                  textSize = 11f
+                                  gravity = Gravity.CENTER
+                                  setPadding(dp(6), dp(6), dp(6), dp(6))
+                                  background = GradientDrawable().apply {
+                                      setColor(Color.parseColor(bg))
+                                      cornerRadius = dp(7).toFloat()
+                                  }
+                                  layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }
+                                  setOnClickListener { click() }
+                              }
+
+                              when (item.status) {
+                                  DownloadEngine.STATUS_DOWNLOADING, DownloadEngine.STATUS_QUEUED ->
+                                      actRow.addView(miniBtn("⏸ إيقاف", "#9A3412") { DownloadEngine.pause(item); renderItemsFn() })
+                                  DownloadEngine.STATUS_COMPLETED ->
+                                      actRow.addView(miniBtn("▶ فتح", "#15803D") {
+                                          runCatching {
+                                              startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                                  setDataAndType(Uri.parse(item.completedUri), item.mimeType)
+                                                  addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                              })
+                                          }.onFailure {
+                                              Toast.makeText(this@MainActivity, "محفوظ في ${item.saveLabel}", Toast.LENGTH_SHORT).show()
+                                          }
+                                      })
+                                  else ->
+                                      actRow.addView(miniBtn("▶ استئناف", "#15803D") { DownloadEngine.resume(item); renderItemsFn() })
+                              }
+                              if (item.status != DownloadEngine.STATUS_COMPLETED) {
+                                  actRow.addView(miniBtn("⚙ ضبط", "#1D4ED8") {
+                                      showItemSettingsDialog(item) { renderItemsFn() }
                                   })
-                              else ->
-                                  actRow.addView(miniBtn("▶ استئناف", "#15803D") { DownloadEngine.resume(item); renderItems() })
+                              }
+                              actRow.addView(miniBtn("🗑 حذف", "#7F1D1D") { DownloadEngine.remove(item); renderItemsFn() })
+                              card.addView(actRow)
+                              listCol.addView(card)
                           }
-                          actRow.addView(miniBtn("🗑 حذف", "#7F1D1D") { DownloadEngine.remove(item); renderItems() })
-                          card.addView(actRow)
-                          listCol.addView(card)
                       }
                   }
 
                   val ticker = object : Runnable {
                       override fun run() {
                           if (!dlg.isShowing) return
-                          renderItems()
+                          renderItemsFn()
                           uiHandler.postDelayed(this, 800L)
                       }
                   }
                   dlg.setOnDismissListener { uiHandler.removeCallbacks(ticker) }
                   dlg.show()
-                  renderItems()
+                  renderItemsFn()
                   uiHandler.postDelayed(ticker, 800L)
+              }
+
+              private fun showItemSettingsDialog(item: DownloadEngine.DownloadItem, onDone: () -> Unit) {
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(18), dp(14), dp(18), dp(8))
+                  }
+
+                  box.addView(TextView(this).apply {
+                      text = "أولوية التحميل:"
+                      setTypeface(null, Typeface.BOLD)
+                      textSize = 13f
+                  })
+                  val prioGroup = RadioGroup(this).apply {
+                      orientation = RadioGroup.HORIZONTAL
+                      setPadding(0, dp(4), 0, dp(10))
+                  }
+                  val prioOptions = listOf(
+                      DownloadEngine.PRIORITY_HIGH to "عالية 🔴",
+                      DownloadEngine.PRIORITY_NORMAL to "عادية 🔵",
+                      DownloadEngine.PRIORITY_LOW to "منخفضة ⚪"
+                  )
+                  prioOptions.forEach { (valP, labelP) ->
+                      prioGroup.addView(RadioButton(this).apply {
+                          id = valP + 100
+                          text = labelP
+                          textSize = 12f
+                          isChecked = item.priority == valP
+                      })
+                  }
+                  box.addView(prioGroup)
+
+                  box.addView(TextView(this).apply {
+                      text = "عدد المسارات لهذا الملف (1 إلى 16):"
+                      setTypeface(null, Typeface.BOLD)
+                      textSize = 13f
+                  })
+                  val segEt = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      setText(item.segments.toString())
+                  }
+                  box.addView(segEt)
+
+                  box.addView(TextView(this).apply {
+                      text = "حد السرعة بالكيلوبايت KB/s (اكتب 0 لتعطيل الحد):"
+                      setTypeface(null, Typeface.BOLD)
+                      textSize = 13f
+                      setPadding(0, dp(8), 0, 0)
+                  })
+                  val speedEt = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      setText(item.speedLimitKbps.toString())
+                  }
+                  box.addView(speedEt)
+
+                  AlertDialog.Builder(this)
+                      .setTitle("⚙ إعدادات الملف")
+                      .setView(box)
+                      .setPositiveButton("حفظ") { _, _ ->
+                          val chosenPrio = (prioGroup.checkedRadioButtonId - 100).coerceIn(DownloadEngine.PRIORITY_LOW, DownloadEngine.PRIORITY_HIGH)
+                          val newSegs = segEt.text?.toString()?.toIntOrNull()?.coerceIn(1, 16) ?: item.segments
+                          val newSp = speedEt.text?.toString()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                          DownloadEngine.updateItemSettings(item, chosenPrio, newSegs, newSp)
+                          onDone()
+                      }
+                      .setNegativeButton("إلغاء", null)
+                      .show()
+              }
+
+              private fun showGlobalSpeedDialog(onUpdated: () -> Unit) {
+                  val presets = arrayOf(
+                      "غير محدود (تعطيل الحد)",
+                      "100 KB/s",
+                      "250 KB/s",
+                      "500 KB/s",
+                      "1024 KB/s (1 MB/s)",
+                      "2048 KB/s (2 MB/s)",
+                      "إدخال رقم مخصص بالكيلوبايت..."
+                  )
+                  AlertDialog.Builder(this)
+                      .setTitle("⚡ حد السرعة العام لجميع التحميلات")
+                      .setItems(presets) { _, which ->
+                          when (which) {
+                              0 -> { DownloadEngine.setGlobalSpeedLimit(this, 0); onUpdated() }
+                              1 -> { DownloadEngine.setGlobalSpeedLimit(this, 100); onUpdated() }
+                              2 -> { DownloadEngine.setGlobalSpeedLimit(this, 250); onUpdated() }
+                              3 -> { DownloadEngine.setGlobalSpeedLimit(this, 500); onUpdated() }
+                              4 -> { DownloadEngine.setGlobalSpeedLimit(this, 1024); onUpdated() }
+                              5 -> { DownloadEngine.setGlobalSpeedLimit(this, 2048); onUpdated() }
+                              6 -> {
+                                  val et = EditText(this).apply {
+                                      inputType = InputType.TYPE_CLASS_NUMBER
+                                      hint = "أدخل السرعة بالكيلوبايت (مثلاً: 350)"
+                                  }
+                                  AlertDialog.Builder(this)
+                                      .setTitle("حد السرعة العام (KB/s)")
+                                      .setView(et)
+                                      .setPositiveButton("تطبيق") { _, _ ->
+                                          val v = et.text?.toString()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                                          DownloadEngine.setGlobalSpeedLimit(this, v)
+                                          onUpdated()
+                                      }
+                                      .setNegativeButton("إلغاء", null)
+                                      .show()
+                              }
+                          }
+                      }
+                      .show()
+              }
+
+              private fun showAutoStopTimerDialog() {
+                  val opts = arrayOf(
+                      "إيقاف المؤقت التلقائي",
+                      "بعد 15 دقيقة",
+                      "بعد 30 دقيقة",
+                      "بعد 60 دقيقة (ساعة)",
+                      "بعد 120 دقيقة (ساعتين)"
+                  )
+                  AlertDialog.Builder(this)
+                      .setTitle("⏱ مؤقت إيقاف التحميلات تلقائياً")
+                      .setItems(opts) { _, which ->
+                          when (which) {
+                              0 -> {
+                                  DownloadEngine.cancelAutoStopTimer()
+                                  Toast.makeText(this, "تم إلغاء مؤقت الإيقاف التلقائي", Toast.LENGTH_SHORT).show()
+                              }
+                              1 -> {
+                                  DownloadEngine.startAutoStopTimer(15)
+                                  Toast.makeText(this, "⏱ ستتوقف جميع التحميلات بعد 15 دقيقة", Toast.LENGTH_SHORT).show()
+                              }
+                              2 -> {
+                                  DownloadEngine.startAutoStopTimer(30)
+                                  Toast.makeText(this, "⏱ ستتوقف جميع التحميلات بعد 30 دقيقة", Toast.LENGTH_SHORT).show()
+                              }
+                              3 -> {
+                                  DownloadEngine.startAutoStopTimer(60)
+                                  Toast.makeText(this, "⏱ ستتوقف جميع التحميلات بعد 60 دقيقة", Toast.LENGTH_SHORT).show()
+                              }
+                              4 -> {
+                                  DownloadEngine.startAutoStopTimer(120)
+                                  Toast.makeText(this, "⏱ ستتوقف جميع التحميلات بعد 120 دقيقة", Toast.LENGTH_SHORT).show()
+                              }
+                          }
+                      }
+                      .show()
               }
 
               private fun showAddDirectLinkDialog() {
                   val box = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(dp(18), dp(14), dp(18), dp(6))
+                      layoutDirection = View.LAYOUT_DIRECTION_RTL
+                      setPadding(dp(18), dp(14), dp(18), dp(8))
                   }
                   val linkEt = EditText(this).apply { hint = "الصق رابط التحميل المباشر (https://...)" }
                   val nameEt = EditText(this).apply { hint = "اسم الملف (اختياري)" }
+
+                  var chosenMode: String? = null
+                  var chosenTreeUri: String? = null
+                  var chosenLabel: String? = null
+
+                  val folderPickTv = TextView(this).apply {
+                      text = "📁 المجلد: ${DownloadEngine.getSaveLabel(this@MainActivity)} (اضغط للتغيير)"
+                      setTextColor(Color.parseColor("#2563EB"))
+                      textSize = 12.5f
+                      setTypeface(null, Typeface.BOLD)
+                      setPadding(0, dp(10), 0, dp(10))
+                      setOnClickListener {
+                          val opts = arrayOf(
+                              "التنزيلات (Download/NovaBrowser)",
+                              "الفيديوهات (Movies/NovaBrowser)",
+                              "الصوتيات (Music/NovaBrowser)",
+                              "اختر مجلداً مخصصاً من الهاتف 📂"
+                          )
+                          AlertDialog.Builder(this@MainActivity).setTitle("اختر مجلد الحفظ لهذا الملف").setItems(opts) { _, w ->
+                              when (w) {
+                                  0 -> { chosenMode = "DOWNLOADS"; chosenTreeUri = ""; chosenLabel = "Download/NovaBrowser"; text = "📁 المجلد: $chosenLabel" }
+                                  1 -> { chosenMode = "MOVIES"; chosenTreeUri = ""; chosenLabel = "Movies/NovaBrowser"; text = "📁 المجلد: $chosenLabel" }
+                                  2 -> { chosenMode = "MUSIC"; chosenTreeUri = ""; chosenLabel = "Music/NovaBrowser"; text = "📁 المجلد: $chosenLabel" }
+                                  3 -> {
+                                      pendingSafCallback = { uriStr, lbl ->
+                                          chosenMode = "SAF"
+                                          chosenTreeUri = uriStr
+                                          chosenLabel = lbl
+                                          text = "📁 المجلد: $lbl"
+                                      }
+                                      folderPicker.launch(null)
+                                  }
+                              }
+                          }.show()
+                      }
+                  }
+
+                  val prioGroup = RadioGroup(this).apply {
+                      orientation = RadioGroup.HORIZONTAL
+                      setPadding(0, dp(2), 0, dp(8))
+                  }
+                  listOf(
+                      DownloadEngine.PRIORITY_HIGH to "عالية 🔴",
+                      DownloadEngine.PRIORITY_NORMAL to "عادية 🔵",
+                      DownloadEngine.PRIORITY_LOW to "منخفضة ⚪"
+                  ).forEach { (pVal, pLbl) ->
+                      prioGroup.addView(RadioButton(this).apply {
+                          id = pVal + 200
+                          text = pLbl
+                          textSize = 12f
+                          isChecked = pVal == DownloadEngine.PRIORITY_NORMAL
+                      })
+                  }
+
+                  val segEt = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      hint = "عدد المسارات (1 إلى 16)"
+                      setText(DownloadEngine.defaultSegments.toString())
+                  }
+
                   box.addView(linkEt)
                   box.addView(nameEt)
+                  box.addView(folderPickTv)
+                  box.addView(prioGroup)
+                  box.addView(segEt)
+
                   AlertDialog.Builder(this)
-                      .setTitle("➕ إضافة رابط تحميل")
+                      .setTitle("➕ إضافة رابط تحميل مباشر")
                       .setView(box)
                       .setPositiveButton("ابدأ التحميل") { _, _ ->
                           val u = linkEt.text?.toString()?.trim().orEmpty()
@@ -2744,7 +3243,19 @@ jobs:
                               val fn = nameEt.text?.toString()?.trim().orEmpty().ifBlank {
                                   URLUtil.guessFileName(u, null, null)
                               }
-                              DownloadEngine.enqueue(this@MainActivity, fn, u)
+                              val pr = (prioGroup.checkedRadioButtonId - 200).coerceIn(DownloadEngine.PRIORITY_LOW, DownloadEngine.PRIORITY_HIGH)
+                              val sg = segEt.text?.toString()?.toIntOrNull()?.coerceIn(1, 16) ?: DownloadEngine.defaultSegments
+                              DownloadEngine.enqueue(
+                                  ctx = this@MainActivity,
+                                  fileName = fn,
+                                  url = u,
+                                  segments = sg,
+                                  priority = pr,
+                                  customSaveMode = chosenMode,
+                                  customTreeUri = chosenTreeUri,
+                                  customSaveLabel = chosenLabel
+                              )
+                              Toast.makeText(this@MainActivity, "📥 تمت إضافة التحميل: $fn", Toast.LENGTH_SHORT).show()
                           } else {
                               Toast.makeText(this@MainActivity, "أدخل رابطاً صحيحاً يبدأ بـ http", Toast.LENGTH_SHORT).show()
                           }
@@ -2892,6 +3403,7 @@ jobs:
                   val items = arrayOf(
                       "➕ تبويب جديد",
                       "🕵️ تبويب تصفح خفي",
+                      "📥 إضافة رابط تحميل مباشر",
                       "⭐ إضافة للمفضلة",
                       "📚 عرض المفضلة",
                       "🕒 سجل التصفح",
@@ -2905,24 +3417,25 @@ jobs:
                           when (which) {
                               0 -> createNewTab(false, null)
                               1 -> createNewTab(true, null)
-                              2 -> {
+                              2 -> showAddDirectLinkDialog()
+                              3 -> {
                                   if (!tab.isHome && tab.url.startsWith("http")) {
                                       saveBookmark(tab.title, tab.url)
                                       Toast.makeText(this@MainActivity, "⭐ تمت الإضافة إلى المفضلة", Toast.LENGTH_SHORT).show()
                                   }
                               }
-                              3 -> showBookmarksDialog()
-                              4 -> showHistoryDialog()
-                              5 -> {
+                              4 -> showBookmarksDialog()
+                              5 -> showHistoryDialog()
+                              6 -> {
                                   tab.desktopMode = !tab.desktopMode
                                   tab.webView.settings.userAgentString = if (tab.desktopMode) DESKTOP_UA else CHROME_UA
                                   if (!tab.isHome) tab.webView.reload()
                               }
-                              6 -> {
+                              7 -> {
                                   adBlockEnabled = !adBlockEnabled
                                   Toast.makeText(this@MainActivity, if (adBlockEnabled) "تم تفعيل مانع الإعلانات" else "تم إيقاف مانع الإعلانات", Toast.LENGTH_SHORT).show()
                               }
-                              7 -> {
+                              8 -> {
                                   if (tab.url.isNotBlank()) {
                                       val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                       cm.setPrimaryClip(ClipData.newPlainText("url", tab.url))
@@ -3014,6 +3527,6 @@ jobs:
       - name: Upload NovaBrowser APK
         uses: actions/upload-artifact@v4
         with:
-          name: NovaBrowser_v1.0_APK
+          name: NovaBrowser_v2.0_APK
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 14
